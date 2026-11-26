@@ -5,7 +5,11 @@ a = Analysis(
     ['main.py'],
     pathex=[],
     binaries=[],
-    datas=[('JNN.ttf', '.')],
+    datas=[
+        ('assets/fonts/JameelNooriNastaleeq.ttf', 'assets/fonts'),
+        ('assets/fonts/Revue.ttf', 'assets/fonts'),
+        ('assets/mathlive', 'assets/mathlive'),
+    ],
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},

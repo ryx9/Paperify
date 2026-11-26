@@ -1,0 +1,323 @@
+import os
+os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+from PySide6.QtWidgets import QApplication
+from PySide6.QtCore import QBuffer, QIODevice, Qt, QPoint, QUrl, QMimeData
+from PySide6.QtGui import QImage, QColor, QDragEnterEvent, QDropEvent
+from PySide6.QtTest import QTest
+import base64
+import json
+from storage import Library
+import main
+
+app = QApplication.instance() or QApplication([])
+
+class WorkflowTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.library = Library(Path(self.tmp.name) / 'library.sqlite3')
+        self.patch = patch.object(main, 'Library', return_value=self.library)
+        self.library_factory = self.patch.start()
+        self.window = main.App()
+
+    def tearDown(self):
+        self.window.close()
+        self.patch.stop()
+        self.tmp.cleanup()
+
+    def test_question_workflow_and_preview(self):
+        w = self.window
+        w.exam['sections'].append({'name': 'Urdu', 'desc': '', 'marks_per_q': 1, 'attempt_count': 1, 'questions': []})
+        w.rebuild()
+        w.text.setPlainText('یہ کیا ہے؟')
+        w.save_question()
+        self.assertEqual(w.outline_summary.text(), '1 sections  ·  1 questions')
+        self.assertEqual(w.exam['sections'][0]['questions'][0]['text'], 'یہ کیا ہے؟')
+        w.tabs.setCurrentIndex(2)
+        self.assertIn('یہ کیا ہے؟', w.preview.toPlainText())
+        w.persist()
+        self.assertEqual(self.library.load(w.exam_id)['sections'][0]['questions'][0]['text'], 'یہ کیا ہے؟')
+
+    def test_new_question_regenerates_a_stale_paper_body(self):
+        w = self.window
+        w.exam['sections'].append({'name': 'A', 'questions': []})
+        w.exam['paper_edits'] = {'with_answers': '<p>Stale preview</p>'}
+        w.rebuild()
+        w.text.setPlainText('This must appear in the paper')
+        self.assertTrue(w.save_question())
+        self.assertNotIn('with_answers', w.exam.get('paper_edits', {}))
+        self.assertIn('This must appear in the paper', w.preview.toPlainText())
+
+    def test_paper_detail_change_invalidates_stale_header_and_footer(self):
+        w = self.window
+        w.exam['paper_edits'] = {'header': '<p>Old header</p>', 'footer': '<p>Old footer</p>'}
+        w.fields['test'].setText('Updated title')
+        self.assertNotIn('header', w.exam['paper_edits'])
+        self.assertNotIn('footer', w.exam['paper_edits'])
+
+    def test_multi_column_clock_preset_is_reorderable_and_saved(self):
+        w = self.window
+        w.exam['sections'].append({'name': 'Time', 'questions': []})
+        w.rebuild()
+        w.kind.setCurrentText('Multi-column activity')
+        w.activity_clock_preset()
+        self.assertEqual(w.activity_columns.value(), 3)
+        self.assertEqual(len(w.activity_items), 3)
+        self.assertTrue(all(item['answer'] == 'Box' for item in w.activity_items))
+        w.activity_items[0]['clock'] = '03:00'
+        w.activity_items[1]['clock'] = '04:30'
+        w.refresh_activity_canvas(); w.activity_canvas.show(); app.processEvents()
+        cells = w.activity_canvas.cells()
+        QTest.mousePress(w.activity_canvas, Qt.MouseButton.LeftButton, pos=cells[0].center().toPoint())
+        QTest.mouseMove(w.activity_canvas, cells[2].center().toPoint())
+        QTest.mouseRelease(w.activity_canvas, Qt.MouseButton.LeftButton, pos=cells[2].center().toPoint())
+        self.assertEqual(w.activity_items[2]['clock'], '03:00')
+        self.assertTrue(w.save_question())
+        grid = w.exam['sections'][0]['questions'][0]['activity_grid']
+        self.assertEqual(grid['columns'], 3)
+        self.assertEqual(len(grid['items']), 3)
+        self.assertIn('Time', w.preview.toPlainText())
+
+    def test_paper_editor_preserves_rich_content_and_print_regions(self):
+        from PySide6.QtGui import QTextCursor
+        from document import export_pdf, make_document
+        import shutil
+        import subprocess
+
+        w = self.window
+        w.exam['sections'] = [{'name': 'Choices', 'questions': [
+            {'type': 'MCQ', 'text': 'Original', 'options': ['Apple', 'Berry']},
+            {'type': 'Clock', 'text': 'Tell time', 'clock': '03:00'}]}]
+        w.rebuild()
+        w.tabs.setCurrentIndex(2)
+        editor = w.preview
+        editor.setTextCursor(editor.document().find('Original'))
+        editor.insertPlainText('Revised')
+        editor.setTextCursor(editor.document().find('Apple'))
+        editor.select_element()
+        self.assertIn('Berry', editor.textCursor().selectedText())
+        editor.cut()
+        self.assertNotIn('Apple', editor.toPlainText())
+        editor.moveCursor(QTextCursor.MoveOperation.End)
+        editor.paste()
+        self.assertGreater(editor.toPlainText().index('Apple'), editor.toPlainText().index('Tell time'))
+        w.with_answers.setChecked(False)
+        self.assertIn('Original', editor.toPlainText())
+        w.with_answers.setChecked(True)
+        self.assertIn('Revised', editor.toPlainText())
+        w.paper_part.setCurrentIndex(2)
+        editor.selectAll()
+        editor.insertPlainText('Sheet {page} of {pages}')
+        w.persist()
+        saved = self.library.load(w.exam_id)
+        doc = make_document(saved)
+        self.assertIn('Revised', doc.toPlainText())
+        self.assertIn('data:image/png;base64,', doc.toHtml())
+        path = Path(self.tmp.name) / 'custom.pdf'
+        export_pdf(saved, path)
+        if shutil.which('pdftotext'):
+            output = subprocess.check_output(['pdftotext', str(path), '-'], text=True)
+            for expected in ('Revised', 'Apple', 'Sheet 1 of 1'):
+                self.assertIn(expected, output)
+
+    def test_paper_editor_accepts_a_direct_image_drop(self):
+        from PySide6.QtCore import QByteArray, QPointF
+        from paper_editor import PaperEditor
+
+        editor = PaperEditor()
+        editor.resize(500, 200)
+        editor.setPlainText('Drop image here')
+        image = QImage(80, 40, QImage.Format.Format_ARGB32)
+        image.fill(QColor('blue'))
+        mime = QMimeData()
+        mime.setImageData(image)
+        mime.setData(PaperEditor.IMAGE_MIME, QByteArray(json.dumps({
+            'alt': 'Test image', 'width': 80, 'height': 40,
+        }).encode()))
+        event = QDropEvent(QPointF(10, 10), Qt.DropAction.CopyAction, mime,
+                           Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+        editor.dropEvent(event)
+        self.assertIn('\ufffc', editor.toPlainText())
+        editor.close()
+
+    def test_paper_editor_resizes_an_image_from_its_canvas_handle(self):
+        from paper_editor import PaperEditor
+
+        editor = PaperEditor()
+        editor.resize(500, 220)
+        editor.show()
+        image = QImage(100, 50, QImage.Format.Format_ARGB32)
+        image.fill(QColor('blue'))
+        editor.insert_image(image)
+        app.processEvents()
+
+        # Selecting an image reveals the frame, whose lower-right corner is a
+        # direct manipulation handle rather than a separate edit control.
+        QTest.mouseClick(editor.viewport(), Qt.MouseButton.LeftButton, pos=QPoint(25, 20))
+        app.processEvents()
+        rect = editor._canvas_image_rect
+        self.assertFalse(rect.isEmpty())
+        before = editor._image_format(editor._canvas_image_cursor).width()
+        handle = editor.resize_handle(rect).center().toPoint()
+        QTest.mousePress(editor.viewport(), Qt.MouseButton.LeftButton, pos=handle)
+        QTest.mouseMove(editor.viewport(), handle + QPoint(50, 25))
+        QTest.mouseRelease(editor.viewport(), Qt.MouseButton.LeftButton, pos=handle + QPoint(50, 25))
+        app.processEvents()
+        self.assertGreater(editor._image_format(editor._canvas_image_cursor).width(), before)
+        editor.close()
+
+    def test_edit_selected_question(self):
+        w = self.window
+        w.exam['sections'].append({'name': 'A', 'questions': [{'type': 'Short/Long Question', 'text': 'Original'}]})
+        w.rebuild()
+        item = w.tree.topLevelItem(0).child(0)
+        w.tree.setCurrentItem(item)
+        w.edit_selected()
+        self.assertEqual(w.tabs.currentIndex(), 1)
+        w.text.setPlainText('Revised')
+        w.save_question()
+        self.assertEqual(w.exam['sections'][0]['questions'][0]['text'], 'Revised')
+
+    def test_new_papers_use_branding_without_changing_old_papers(self):
+        w = self.window
+        self.library.save_branding({'school': 'First school', 'school_logo': 'old-logo'})
+        w.new_exam(); first_id = w.exam_id
+        self.assertEqual(w.fields['school'].text(), 'First school')
+        self.library.save_branding({'school': 'Second school', 'school_logo': 'new-logo'})
+        w.new_exam()
+        self.assertEqual(w.exam['school_logo'], 'new-logo')
+        self.assertEqual(self.library.load(first_id)['school_logo'], 'old-logo')
+
+    def test_save_open_recent_and_restore_editable_paper(self):
+        w = self.window
+        w.fields['test'].setText('اردو Paper')
+        w.exam['sections'].append({'name': 'A', 'questions': []}); w.rebuild()
+        w.text.setPlainText('Original question')
+        w.save_paper(); first_id = w.exam_id
+        self.assertEqual(self.library.load(first_id)['sections'][0]['questions'][0]['text'], 'Original question')
+        w.new_exam(); second_id = w.exam_id
+        w.populate_recent()
+        self.assertTrue(any('اردو Paper' in action.text() for action in w.recent_menu.actions()))
+        w.open_recent(first_id)
+        item = w.tree.topLevelItem(0).child(0); w.tree.setCurrentItem(item); w.edit_selected()
+        w.text.setPlainText('Edited question'); w.save_paper()
+        self.assertEqual(w.exam_id, first_id)
+        self.assertEqual(len(self.library.list()), 2)
+        w.close()
+        self.library = Library(Path(self.tmp.name) / 'library.sqlite3')
+        self.library_factory.return_value = self.library
+        self.window = main.App()
+        self.assertEqual(self.window.exam_id, first_id)
+        self.assertEqual(self.window.exam['sections'][0]['questions'][0]['text'], 'Edited question')
+        self.assertNotEqual(first_id, second_id)
+
+    def test_drop_move_and_resize_image_in_question_editor(self):
+        w = self.window
+        w.exam['sections'].append({'name': 'A', 'questions': []})
+        w.rebuild()
+        w.tabs.setCurrentIndex(1)
+        w.show()
+        app.processEvents()
+        canvas = w.draft_layout
+        path = Path(self.tmp.name) / 'diagram.png'
+        image = QImage(200, 120, QImage.Format.Format_RGB32)
+        image.fill(QColor('red'))
+        self.assertTrue(image.save(str(path)))
+        mime = QMimeData()
+        mime.setUrls([QUrl.fromLocalFile(str(path))])
+        point = canvas.paper_rect().center().toPoint()
+        args = (Qt.DropAction.CopyAction, mime, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+        enter = QDragEnterEvent(point, *args)
+        app.sendEvent(canvas, enter)
+        self.assertTrue(enter.isAccepted())
+        drop = QDropEvent(point, *args)
+        app.sendEvent(canvas, drop)
+        self.assertTrue(drop.isAccepted())
+        rect = canvas.image_rect()
+        self.assertLess((rect.topLeft() - point).manhattanLength(), 2)
+        start = rect.center().toPoint()
+        delta = QPoint(-24, -18)
+        QTest.mousePress(canvas, Qt.MouseButton.LeftButton, pos=start)
+        QTest.mouseMove(canvas, start + delta)
+        QTest.mouseRelease(canvas, Qt.MouseButton.LeftButton, pos=start + delta)
+        moved = canvas.image_rect()
+        self.assertLess((moved.topLeft() - rect.topLeft() - delta).manhattanLength(), 2)
+        corner = moved.bottomRight().toPoint()
+        QTest.mousePress(canvas, Qt.MouseButton.LeftButton, pos=corner)
+        QTest.mouseMove(canvas, corner + QPoint(12, 8))
+        QTest.mouseRelease(canvas, Qt.MouseButton.LeftButton, pos=corner + QPoint(12, 8))
+        self.assertGreater(canvas.image_rect().width(), moved.width())
+        placement = (canvas.x, canvas.y, canvas.width_ratio)
+        self.assertTrue(w.save_question())
+        q = w.exam['sections'][0]['questions'][0]
+        self.assertEqual((q['image_x'], q['image_y'], q['image_width']), placement)
+        w.tree.setCurrentItem(w.tree.topLevelItem(0).child(0))
+        w.edit_selected()
+        self.assertEqual((canvas.x, canvas.y, canvas.width_ratio), placement)
+        w.clear_editor()
+
+    def test_image_layout_drag_is_persisted(self):
+        w = self.window
+        image = QImage(100, 100, QImage.Format.Format_RGB32); image.fill(QColor('red'))
+        buf = QBuffer(); buf.open(QIODevice.OpenModeFlag.WriteOnly); image.save(buf, 'PNG')
+        q = {'type': 'Picture prompt', 'text': 'Picture', 'image': base64.b64encode(bytes(buf.data())).decode()}
+        w.exam['sections'].append({'name': 'A', 'questions': [q]})
+        w.rebuild(); w.tabs.setCurrentIndex(2); w.show(); app.processEvents()
+        rect = w.image_layout.image_rect(); start = rect.center().toPoint()
+        QTest.mousePress(w.image_layout, Qt.MouseButton.LeftButton, pos=start)
+        QTest.mouseMove(w.image_layout, start + QPoint(50, 0))
+        QTest.mouseRelease(w.image_layout, Qt.MouseButton.LeftButton, pos=start + QPoint(50, 0))
+        self.assertGreater(q['image_x'], 0)
+        w.persist()
+        saved = self.library.load(w.exam_id)['sections'][0]['questions'][0]
+        self.assertAlmostEqual(saved['image_x'], q['image_x'])
+        self.assertAlmostEqual(w.tree.topLevelItem(0).child(0).data(0, Qt.ItemDataRole.UserRole)['image_x'], q['image_x'])
+
+    def test_equation_only_question_round_trip_and_export(self):
+        from equations import EquationDialog
+        from document import export_pdf
+        w = self.window
+        w.exam['sections'].append({'name': 'Algebra', 'questions': []})
+        w.rebuild()
+        source = r'\frac{x^{2}+1}{\sqrt{9}}=3'
+        dialog = EquationDialog(w, source)
+        self.assertEqual(dialog.latex, source)
+        w.set_equation(dialog.latex)
+        self.assertTrue(w.save_question())
+        w.persist()
+        exam = self.library.load(w.exam_id)
+        self.assertEqual(exam['sections'][0]['questions'][0]['equation'], source)
+        w.tree.setCurrentItem(w.tree.topLevelItem(0).child(0))
+        w.edit_selected()
+        self.assertEqual(w.equation, source)
+        w.clear_editor()
+        path = Path(self.tmp.name) / 'algebra.pdf'
+        export_pdf(exam, path, False)
+        self.assertTrue(path.read_bytes().startswith(b'%PDF'))
+
+    def test_equation_is_saved_and_printed_inline_with_question_text(self):
+        from document import make_document
+        from PySide6.QtGui import QTextCursor
+
+        w = self.window
+        w.exam['sections'].append({'name': 'Algebra', 'questions': []})
+        w.rebuild()
+        w.text.setPlainText('Solve ')
+        w.text.moveCursor(QTextCursor.MoveOperation.End)
+        formula = QImage(90, 30, QImage.Format.Format_ARGB32)
+        formula.fill(QColor('black'))
+        w.text.insert_equation(r'x^2 + 1 = 10', formula)
+        w.text.insertPlainText(' for x.')
+
+        self.assertTrue(w.save_question())
+        question = w.exam['sections'][0]['questions'][0]
+        self.assertIn('Equation: x^2 + 1 = 10', question['text_html'])
+        self.assertIn('Solve', question['text'])
+        self.assertIn('for x.', question['text'])
+        rendered = make_document(w.exam)
+        self.assertIn('Solve', rendered.toPlainText())
+        self.assertIn('for x.', rendered.toPlainText())
+        self.assertIn('data:image/png;base64,', rendered.toHtml())
