@@ -372,7 +372,7 @@ def make_document(exam, answers=True, content_width=680, portable=False):
                 except (ValueError, TypeError):
                     formula = QImage()
                 if formula.isNull():
-                    from equations import render_equation
+                    from .equations import render_equation
                     formula = render_equation(q['equation'])
                 name = f'equation{len(resources)}'
                 resources.append((name, formula))

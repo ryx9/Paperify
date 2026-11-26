@@ -9,7 +9,7 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 from PySide6.QtCore import QBuffer, QIODevice
 from PySide6.QtGui import QImage, QColor
 from PySide6.QtWidgets import QApplication
-from document import export_pdf, image_geometry, make_document, register_urdu_font
+from paperify.document import export_pdf, image_geometry, make_document, register_urdu_font
 
 app = QApplication.instance() or QApplication([])
 
@@ -110,7 +110,7 @@ class DocumentTests(unittest.TestCase):
         self.assertIn('width="150"', doc.toHtml())
 
     def test_saved_equation_image_is_used_for_printing(self):
-        from equations import image_to_base64
+        from paperify.equations import image_to_base64
         image = QImage(120, 40, QImage.Format.Format_ARGB32)
         image.fill(QColor('red'))
         exam = {'sections': [{'name': 'Maths', 'questions': [{
@@ -122,7 +122,7 @@ class DocumentTests(unittest.TestCase):
         self.assertIn('src="equation0"', doc.toHtml())
 
     def test_mathlive_compact_fraction_has_a_safe_offline_render(self):
-        from equations import normalise_mathlive_latex, render_equation
+        from paperify.equations import normalise_mathlive_latex, render_equation
 
         source = r'\frac53+\frac48'
         self.assertEqual(normalise_mathlive_latex(source), r'\frac{5}{3}+\frac{4}{8}')
@@ -163,7 +163,7 @@ class DocumentTests(unittest.TestCase):
 
     def test_pagination_does_not_cascade_blank_pages(self):
         from PySide6.QtCore import QSizeF
-        from document import keep_questions_together
+        from paperify.document import keep_questions_together
         exam = {'test': 'Test', 'sections': [{'name': 'A', 'questions': [
             {'text': f'Q {i}', 'answer_style': 'Lines', 'answer_lines': 4} for i in range(8)]}]}
         doc = make_document(exam); doc.setPageSize(QSizeF(680, 1000)); keep_questions_together(doc, 1000)

@@ -11,13 +11,13 @@ from PySide6.QtWidgets import (QApplication, QWidget, QMainWindow, QVBoxLayout, 
     QLineEdit, QSpinBox, QFormLayout, QGroupBox, QFileDialog, QDialog, QDialogButtonBox,
     QAbstractItemView, QSplitter, QListWidget, QCheckBox, QInputDialog,
     QStackedWidget, QButtonGroup, QGridLayout, QFrame, QScrollArea, QSizePolicy, QMenu)
-from storage import Library, import_csv
-from document import body_edit_matches_outline, export_pdf, make_document, register_urdu_font
-from paper_editor import PaperEditor
-from document import body_key, running_document
-from layout_editor import ImageLayout
-from activity_layout import ActivityGridCanvas
-from equations import EquationDialog, image_to_base64
+from .storage import Library, import_csv
+from .document import body_edit_matches_outline, export_pdf, make_document, register_urdu_font
+from .paper_editor import PaperEditor
+from .document import body_key, running_document
+from .layout_editor import ImageLayout
+from .activity_layout import ActivityGridCanvas
+from .equations import EquationDialog, image_to_base64
 
 TYPES = ['Short/Long Question', 'Multiple choice', 'Fill in the blanks', 'True / False', 'Match Columns', 'Picture prompt', 'Picture choice', 'Clock', 'Multi-column activity', 'Tracing / handwriting', 'Draw / colour', 'Ordering / sorting', 'Circle / tick', 'Counting', 'Sentence completion']
 STYLES = ['None', 'Lines', 'Four-line English', 'Blank space', 'Box']
@@ -805,7 +805,11 @@ class App(QMainWindow):
         if not self.persist(): event.ignore(); return
         self.library.db.close(); event.accept()
 
-if __name__ == '__main__':
+def run():
     app=QApplication(sys.argv)
     register_urdu_font()
-    window=App(); window.show(); sys.exit(app.exec())
+    window=App(); window.show(); return app.exec()
+
+
+if __name__ == '__main__':
+    sys.exit(run())

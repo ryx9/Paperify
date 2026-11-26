@@ -9,5 +9,8 @@ dependencies = [
     "pyside6>=6.10.1",
 ]
 
+[project.scripts]
+paperify = "paperify.app:run"
+
 [dependency-groups]
 packaging = ["pyinstaller>=6.17.0"]

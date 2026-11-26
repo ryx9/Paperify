@@ -7,10 +7,10 @@ Paperify is an offline desktop test builder. Create tests with sections, reorder
 Install Python 3.12 and [uv](https://docs.astral.sh/uv/), then from this directory run:
 
 ```sh
-uv run python main.py
+uv run python -m paperify
 ```
 
-Alternatively, install the project dependencies and run `python main.py`. The existing `Paperify.exe` is an older build and does not include these changes.
+Alternatively, install the project dependencies and run `python -m paperify`. The Windows executable is built by GitHub Actions from the same package.
 
 ## Saving and reopening papers
 
@@ -27,7 +27,7 @@ Select **School name and logo** in **Paper details** to save your school name an
 3. Choose lines, four-line English handwriting guides, a blank space, or a drawing box for the answer area. The size controls how many units are printed. Disable **Include answer space** for questions-only output.
 4. Drag questions within or between sections, or drag sections to reorder them. Open **Paper editor** to see the saved paper, then export a PDF. The preview refreshes when opened; the PDF adds a running header, page numbers, and pagination.
 
-The equation editor uses bundled MathLive for visual LaTeX editing. It supports fractions, roots, exponents, matrices, functions, symbols, and its built-in virtual maths keyboard. The general-purpose prompts cover fill-in, true/false, picture prompts, sentence completion, handwriting, drawing, counting, ordering, and circle/tick activities. Attach a picture to any question. For a clock, enter a time such as `03:30` to print hands, or leave it empty for a blank clock. Text fields accept Urdu and mixed English/Urdu; the interface and PDF use bundled `assets/fonts/JameelNooriNastaleeq.ttf` for Urdu shaping. Use an Urdu keyboard/input method for entry.
+The equation editor uses bundled MathLive for visual LaTeX editing. It supports fractions, roots, exponents, matrices, functions, symbols, and its built-in virtual maths keyboard. The general-purpose prompts cover fill-in, true/false, picture prompts, sentence completion, handwriting, drawing, counting, ordering, and circle/tick activities. Attach a picture to any question. For a clock, enter a time such as `03:30` to print hands, or leave it empty for a blank clock. Text fields accept Urdu and mixed English/Urdu; the interface and PDF use bundled `paperify/assets/fonts/JameelNooriNastaleeq.ttf` for Urdu shaping. Use an Urdu keyboard/input method for entry.
 
 **File → Import CSV** imports files saved by the previous version, including metadata. The old CSV format cannot represent the newer question features, so SQLite is the primary storage. Question editor changes are applied when you click Add, Update, or Save; completed changes save automatically. PDFs contain the question paper, not an answer key.
 

@@ -2,7 +2,7 @@
 from PySide6.QtCore import Qt, QRectF, Signal
 from PySide6.QtGui import QColor, QImage, QImageReader, QPainter, QPen
 from PySide6.QtWidgets import QWidget
-from document import image_geometry, IMAGE_PLACEMENT_HEIGHT
+from .document import image_geometry, IMAGE_PLACEMENT_HEIGHT
 
 
 class ImageLayout(QWidget):

@@ -1,7 +1,7 @@
 import tempfile
 import unittest
 from pathlib import Path
-from storage import Library, import_csv
+from paperify.storage import Library, import_csv
 
 class StorageTests(unittest.TestCase):
     def test_round_trip_and_delete(self):

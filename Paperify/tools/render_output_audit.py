@@ -13,7 +13,7 @@ from PySide6.QtCore import QBuffer, QIODevice
 from PySide6.QtGui import QColor, QImage
 from PySide6.QtWidgets import QApplication
 
-from document import export_pdf, make_document
+from paperify.document import export_pdf, make_document
 
 
 app = QApplication([])

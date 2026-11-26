@@ -5,7 +5,7 @@ from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QImage, QImageReader, QPainter, QPen
 from PySide6.QtWidgets import QApplication, QWidget
 
-from document import clock_png
+from .document import clock_png
 
 
 class ActivityGridCanvas(QWidget):

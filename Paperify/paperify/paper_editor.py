@@ -5,7 +5,7 @@ from PySide6.QtCore import QByteArray, QMimeData, QPointF, QRectF, Qt, QUrl
 from PySide6.QtGui import QColor, QDrag, QImage, QPainter, QPen, QPixmap, QTextCursor, QTextDocument, QTextFormat, QTextImageFormat
 from PySide6.QtWidgets import QApplication, QFileDialog, QInputDialog, QMessageBox, QTextEdit
 
-from document import clock_png, image_geometry, image_url
+from .document import clock_png, image_geometry, image_url
 
 
 class PaperEditor(QTextEdit):
@@ -249,7 +249,7 @@ class PaperEditor(QTextEdit):
         self.setFocus()
 
     def edit_equation(self):
-        from equations import EquationDialog, render_equation
+        from .equations import EquationDialog, render_equation
         cursor = self.textCursor()
         source = ''
         if cursor.selectedText() == '\ufffc':
@@ -270,7 +270,7 @@ class PaperEditor(QTextEdit):
     def insert_equation(self, source, image=None, cursor=None):
         """Insert a MathLive rendering inline at the current text position."""
         if image is None or image.isNull():
-            from equations import render_equation
+            from .equations import render_equation
             image = render_equation(source)
         scale = min(1 / 3, 680 / image.width(), 210 / image.height())
         fmt = QTextImageFormat()

@@ -2,14 +2,10 @@
 
 
 a = Analysis(
-    ['main.py'],
-    pathex=[],
+    ['paperify/__main__.py'],
+    pathex=['.'],
     binaries=[],
-    datas=[
-        ('assets/fonts/JameelNooriNastaleeq.ttf', 'assets/fonts'),
-        ('assets/fonts/Revue.ttf', 'assets/fonts'),
-        ('assets/mathlive', 'assets/mathlive'),
-    ],
+    datas=[('paperify/assets', 'paperify/assets')],
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},

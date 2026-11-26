@@ -10,8 +10,8 @@ from PySide6.QtGui import QImage, QColor, QDragEnterEvent, QDropEvent
 from PySide6.QtTest import QTest
 import base64
 import json
-from storage import Library
-import main
+from paperify.storage import Library
+import paperify.app as main
 
 app = QApplication.instance() or QApplication([])
 
@@ -83,7 +83,7 @@ class WorkflowTests(unittest.TestCase):
 
     def test_paper_editor_preserves_rich_content_and_print_regions(self):
         from PySide6.QtGui import QTextCursor
-        from document import export_pdf, make_document
+        from paperify.document import export_pdf, make_document
         import shutil
         import subprocess
 
@@ -125,7 +125,7 @@ class WorkflowTests(unittest.TestCase):
 
     def test_paper_editor_accepts_a_direct_image_drop(self):
         from PySide6.QtCore import QByteArray, QPointF
-        from paper_editor import PaperEditor
+        from paperify.paper_editor import PaperEditor
 
         editor = PaperEditor()
         editor.resize(500, 200)
@@ -144,7 +144,7 @@ class WorkflowTests(unittest.TestCase):
         editor.close()
 
     def test_paper_editor_resizes_an_image_from_its_canvas_handle(self):
-        from paper_editor import PaperEditor
+        from paperify.paper_editor import PaperEditor
 
         editor = PaperEditor()
         editor.resize(500, 220)
@@ -277,8 +277,8 @@ class WorkflowTests(unittest.TestCase):
         self.assertAlmostEqual(w.tree.topLevelItem(0).child(0).data(0, Qt.ItemDataRole.UserRole)['image_x'], q['image_x'])
 
     def test_equation_only_question_round_trip_and_export(self):
-        from equations import EquationDialog
-        from document import export_pdf
+        from paperify.equations import EquationDialog
+        from paperify.document import export_pdf
         w = self.window
         w.exam['sections'].append({'name': 'Algebra', 'questions': []})
         w.rebuild()
@@ -299,7 +299,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertTrue(path.read_bytes().startswith(b'%PDF'))
 
     def test_equation_is_saved_and_printed_inline_with_question_text(self):
-        from document import make_document
+        from paperify.document import make_document
         from PySide6.QtGui import QTextCursor
 
         w = self.window
