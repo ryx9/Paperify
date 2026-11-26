@@ -1,35 +1,85 @@
-name: Build Windows EXE
+name: Build Paperify
 
 on:
   push:
-    branches: [ "master", "main" ]
+    branches: [main, master]
+    tags: ['v*']
   workflow_dispatch:
 
 jobs:
   build:
-    runs-on: windows-latest
+    name: Build ${{ matrix.platform }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: Windows
+            os: windows-latest
+            artifact: Paperify-windows-x86_64
+            executable: Paperify.exe
+          - platform: Linux
+            os: ubuntu-latest
+            artifact: Paperify-linux-x86_64
+            executable: Paperify
 
     steps:
-    - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-    - name: Set up Python
-      uses: actions/setup-python@v5
-      with:
-        python-version: '3.12'
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
 
-    - name: Set up uv
-      uses: astral-sh/setup-uv@v5
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
 
-    - name: Install locked build dependencies
-      run: uv sync --project Paperify --group packaging --locked
+      - name: Install locked build dependencies
+        run: uv sync --project Paperify --group packaging --locked
 
-    - name: Build EXE
-      # Note: We use ';' here because this runs on a Windows server
-      run: |
-        uv run --project Paperify --group packaging pyinstaller --noconfirm --clean --onefile --windowed --name Paperify --paths Paperify --add-data "Paperify/paperify/assets;paperify/assets" Paperify/paperify/__main__.py
+      - name: Build Windows executable
+        if: runner.os == 'Windows'
+        run: >-
+          uv run --project Paperify --group packaging pyinstaller --noconfirm --clean
+          --onefile --windowed --name Paperify --paths Paperify
+          --add-data "Paperify/paperify/assets;paperify/assets"
+          Paperify/paperify/__main__.py
 
-    - name: Upload Artifact
-      uses: actions/upload-artifact@v4
-      with:
-        name: Windows-App
-        path: Paperify/dist/Paperify.exe
+      - name: Build Linux executable
+        if: runner.os == 'Linux'
+        run: >-
+          uv run --project Paperify --group packaging pyinstaller --noconfirm --clean
+          --onefile --windowed --name Paperify --paths Paperify
+          --add-data "Paperify/paperify/assets:paperify/assets"
+          Paperify/paperify/__main__.py
+
+      - name: Upload ${{ matrix.platform }} artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: Paperify/dist/${{ matrix.executable }}
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          gh release create "${{ github.ref_name }}"
+          release-assets/Paperify-windows-x86_64/Paperify.exe
+          release-assets/Paperify-linux-x86_64/Paperify
+          --title "Paperify ${{ github.ref_name }}"
+          --generate-notes

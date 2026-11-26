@@ -12,6 +12,10 @@ uv run python -m paperify
 
 Alternatively, install the project dependencies and run `python -m paperify`. The Windows executable is built by GitHub Actions from the same package.
 
+## Downloads and releases
+
+Every push to `main` builds Windows and Linux artifacts in GitHub Actions. To publish a release, create and push a version tag such as `v1.0.0`; the workflow attaches both platform binaries to the matching GitHub Release with generated notes.
+
 ## Saving and reopening papers
 
 Paperify automatically reopens your last saved paper at startup. Use **File → Recent papers** for the ten most recently saved papers or **File → Open library** to open and delete papers. To edit a saved paper, open it and change its details, sections, or questions; double-click a question to edit it. Completed changes save automatically to the same paper. **Save** (Ctrl+S) also adds or updates a question currently in the editor. When switching papers or closing, an uncommitted editor draft prompts you before it is discarded.
