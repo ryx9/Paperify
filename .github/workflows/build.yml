@@ -81,5 +81,6 @@ jobs:
           gh release create "${{ github.ref_name }}"
           release-assets/Paperify-windows-x86_64/Paperify.exe
           release-assets/Paperify-linux-x86_64/Paperify
+          --repo "${{ github.repository }}"
           --title "Paperify ${{ github.ref_name }}"
           --generate-notes
