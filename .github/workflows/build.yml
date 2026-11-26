@@ -57,7 +57,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}
-            path: dist/${{ matrix.executable }}
+          path: dist/${{ matrix.executable }}
           if-no-files-found: error
 
   release:
