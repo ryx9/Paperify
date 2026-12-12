@@ -1,11 +1,12 @@
 """Paperify: an offline, printable test builder."""
 import base64
 import copy
+import os
 import re
 import sys
 from pathlib import Path
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QFont, QImage, QPixmap, QShortcut, QKeySequence, QTextCursor
+from PySide6.QtGui import QFont, QIcon, QImage, QPixmap, QShortcut, QKeySequence, QTextCursor
 from PySide6.QtWidgets import (QApplication, QWidget, QMainWindow, QVBoxLayout, QHBoxLayout,
     QLabel, QTextEdit, QPushButton, QComboBox, QTreeWidget, QTreeWidgetItem, QMessageBox,
     QLineEdit, QSpinBox, QFormLayout, QGroupBox, QFileDialog, QDialog, QDialogButtonBox,
@@ -805,10 +806,73 @@ class App(QMainWindow):
         if not self.persist(): event.ignore(); return
         self.library.db.close(); event.accept()
 
+def _configure_runtime_env():
+    if sys.platform.startswith('linux'):
+        # Bundled offline MathLive editor loads local HTML; disable Chromium's
+        # user-namespace sandbox when unprivileged namespaces are restricted
+        # (Ubuntu 24.04 AppArmor, AppImage, containers).
+        os.environ.setdefault('QTWEBENGINE_DISABLE_SANDBOX', '1')
+    if getattr(sys, 'frozen', False):
+        for var in ('QT_PLUGIN_PATH', 'QML2_IMPORT_PATH', 'QML_IMPORT_PATH'):
+            os.environ.pop(var, None)
+
+
+def _load_app_icon():
+    icons_dir = Path(__file__).resolve().parent / 'assets' / 'icons'
+    for filename in ('paperify.png', 'paperify.svg'):
+        path = icons_dir / filename
+        if path.exists():
+            icon = QIcon(str(path))
+            if not icon.isNull():
+                return icon
+    return QIcon()
+
+
+def _self_check():
+    import tempfile
+    from .equations import render_equation
+
+    font_family = register_urdu_font()
+    if not font_family:
+        raise RuntimeError('Failed to register Urdu font')
+    mathlive_html = Path(__file__).resolve().parent / 'assets' / 'mathlive' / 'editor.html'
+    if not mathlive_html.is_file():
+        raise RuntimeError(f'Missing MathLive asset: {mathlive_html}')
+    eq_image = render_equation(r'\frac53+\frac48')
+    if eq_image.isNull():
+        raise RuntimeError('Equation renderer returned a null image')
+    exam = {
+        'school': 'Paperify Self Check',
+        'test': 'Packaging Verification',
+        'sections': [{'name': 'A', 'questions': [
+            {'text': 'Verify Urdu: یہ ایک سوال ہے', 'equation': r'\frac53', 'answer_style': 'Lines', 'answer_lines': 1},
+        ]}],
+    }
+    with tempfile.TemporaryDirectory() as tmp:
+        pdf_path = Path(tmp) / 'check.pdf'
+        export_pdf(exam, pdf_path)
+        if not pdf_path.read_bytes().startswith(b'%PDF'):
+            raise RuntimeError('PDF export did not produce a valid PDF header')
+    print('Paperify self-check OK')
+    return 0
+
+
 def run():
+    _configure_runtime_env()
     app=QApplication(sys.argv)
+    app.setApplicationName('Paperify')
+    app.setDesktopFileName('paperify')
+    icon = _load_app_icon()
+    if not icon.isNull():
+        app.setWindowIcon(icon)
     register_urdu_font()
-    window=App(); window.show(); return app.exec()
+    if '--check' in sys.argv[1:]:
+        return _self_check()
+    window=App()
+    if not icon.isNull():
+        window.setWindowIcon(icon)
+    window.show()
+    return app.exec()
 
 
 if __name__ == '__main__':

@@ -17,11 +17,9 @@ jobs:
           - platform: Windows
             os: windows-latest
             artifact: Paperify-windows-x86_64
-            executable: Paperify.exe
           - platform: Linux
             os: ubuntu-latest
             artifact: Paperify-linux-x86_64
-            executable: Paperify
 
     steps:
       - uses: actions/checkout@v4
@@ -34,30 +32,87 @@ jobs:
       - name: Set up uv
         uses: astral-sh/setup-uv@v5
 
+      - name: Install Linux Qt and WebEngine runtime dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          ASOUND_PKG=libasound2
+          if apt-cache show libasound2t64 >/dev/null 2>&1; then
+            ASOUND_PKG=libasound2t64
+          fi
+          sudo apt-get install -y --no-install-recommends \
+            "$ASOUND_PKG" \
+            desktop-file-utils \
+            libdbus-1-3 \
+            libegl1 \
+            libgbm1 \
+            libgl1 \
+            libnspr4 \
+            libnss3 \
+            libopengl0 \
+            libpulse0 \
+            libwayland-client0 \
+            libwayland-cursor0 \
+            libwayland-egl1 \
+            libxcb-cursor0 \
+            libxcb-dri3-0 \
+            libxcb-icccm4 \
+            libxcb-image0 \
+            libxcb-keysyms1 \
+            libxcb-render-util0 \
+            libxcb-shape0 \
+            libxcb-util1 \
+            libxcb-xinerama0 \
+            libxcb-xkb1 \
+            libxcomposite1 \
+            libxdamage1 \
+            libxi6 \
+            libxkbcommon-x11-0 \
+            libxkbfile1 \
+            libxrandr2 \
+            libxshmfence1 \
+            libxtst6
+
       - name: Install locked build dependencies
         run: uv sync --project Paperify --group packaging --locked
 
-      - name: Build Windows executable
-        if: runner.os == 'Windows'
-        run: >-
-          uv run --project Paperify --group packaging pyinstaller --noconfirm --clean
-          --onefile --windowed --name Paperify --paths Paperify
-          --add-data "Paperify/paperify/assets;paperify/assets"
-          Paperify/paperify/__main__.py
+      - name: Run unit tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: uv run --project Paperify python -m unittest discover -s Paperify/tests
 
-      - name: Build Linux executable
+      - name: Build application bundle
+        run: uv run --project Paperify --group packaging pyinstaller --noconfirm --clean Paperify/paperify.spec
+
+      - name: Build and verify Linux packages (AppImage and tarball)
         if: runner.os == 'Linux'
-        run: >-
-          uv run --project Paperify --group packaging pyinstaller --noconfirm --clean
-          --onefile --windowed --name Paperify --paths Paperify
-          --add-data "Paperify/paperify/assets:paperify/assets"
-          Paperify/paperify/__main__.py
+        run: |
+          QT_QPA_PLATFORM=offscreen ./dist/Paperify/Paperify --check
+          curl -fsSL -o /tmp/appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x /tmp/appimagetool
+          APPIMAGETOOL=/tmp/appimagetool Paperify/packaging/linux/build-linux-packages.sh dist
+          QT_QPA_PLATFORM=offscreen ./dist/Paperify-linux-x86_64.AppImage --appimage-extract-and-run --check
+          mkdir -p "$RUNNER_TEMP/tar-verify" "$RUNNER_TEMP/fakehome"
+          tar -xzf dist/Paperify-linux-x86_64.tar.gz -C "$RUNNER_TEMP/tar-verify"
+          env -u XDG_DATA_HOME HOME="$RUNNER_TEMP/fakehome" "$RUNNER_TEMP/tar-verify/Paperify-linux-x86_64/install.sh"
+          QT_QPA_PLATFORM=offscreen env -u XDG_DATA_HOME HOME="$RUNNER_TEMP/fakehome" "$RUNNER_TEMP/fakehome/.local/bin/paperify" --check
 
-      - name: Upload ${{ matrix.platform }} artifact
+      - name: Upload Windows artifact
+        if: runner.os == 'Windows'
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}
-          path: dist/${{ matrix.executable }}
+          path: dist/Paperify.exe
+          if-no-files-found: error
+
+      - name: Upload Linux artifacts
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: |
+            dist/Paperify-linux-x86_64.AppImage
+            dist/Paperify-linux-x86_64.tar.gz
           if-no-files-found: error
 
   release:
@@ -80,7 +135,8 @@ jobs:
         run: >-
           gh release create "${{ github.ref_name }}"
           release-assets/Paperify-windows-x86_64/Paperify.exe
-          release-assets/Paperify-linux-x86_64/Paperify
+          release-assets/Paperify-linux-x86_64/Paperify-linux-x86_64.AppImage
+          release-assets/Paperify-linux-x86_64/Paperify-linux-x86_64.tar.gz
           --repo "${{ github.repository }}"
           --title "Paperify ${{ github.ref_name }}"
           --generate-notes

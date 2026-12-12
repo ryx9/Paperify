@@ -2,19 +2,42 @@
 
 Paperify is an offline desktop test builder. Create tests with sections, reorder questions by dragging them, and export A4 PDFs. Papers save automatically in a local SQLite library at `~/.local/share/Paperify/paperify.sqlite3`. Back up that file to preserve your library. Images are stored inside the database, so moving the original image does not break the test.
 
-## Run
+## Install and run
+
+### Linux (prebuilt packages)
+
+Download either Linux artifact from [GitHub Releases](../../releases):
+
+- **Portable AppImage** (`Paperify-linux-x86_64.AppImage`):
+  ```sh
+  chmod +x Paperify-linux-x86_64.AppImage
+  ./Paperify-linux-x86_64.AppImage
+  ```
+- **Tarball installer** (`Paperify-linux-x86_64.tar.gz`) — installs the `paperify` command and adds **Paperify** to your desktop application menu:
+  ```sh
+  tar -xzf Paperify-linux-x86_64.tar.gz
+  cd Paperify-linux-x86_64
+  ./install.sh
+  ```
+  Pass `sudo ./install.sh --system` to install system-wide under `/opt/paperify`, or `./uninstall.sh` to remove it (preserving your saved papers database).
+
+### Windows
+
+Download `Paperify.exe` from [GitHub Releases](../../releases) and run it directly.
+
+### From source (Python 3.12+)
 
 Install Python 3.12 and [uv](https://docs.astral.sh/uv/), then from this directory run:
 
 ```sh
-uv run python -m paperify
+uv run paperify
 ```
 
-Alternatively, install the project dependencies and run `python -m paperify`. The Windows executable is built by GitHub Actions from the same package.
+Or install into a Python environment with `pip install .` (or `uv tool install .`) and run `paperify`.
 
 ## Downloads and releases
 
-Every push to `main` builds Windows and Linux artifacts in GitHub Actions. To publish a release, create and push a version tag such as `v1.0.0`; the workflow attaches both platform binaries to the matching GitHub Release with generated notes.
+Every push to `main` builds Windows (`Paperify.exe`) and Linux (`Paperify-linux-x86_64.AppImage` and `Paperify-linux-x86_64.tar.gz`) artifacts in GitHub Actions. To publish a release, create and push a version tag such as `v1.0.2`; the workflow attaches all platform packages to the matching GitHub Release with generated notes.
 
 ## Saving and reopening papers
 

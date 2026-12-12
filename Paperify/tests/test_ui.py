@@ -321,3 +321,8 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn('Solve', rendered.toPlainText())
         self.assertIn('for x.', rendered.toPlainText())
         self.assertIn('data:image/png;base64,', rendered.toHtml())
+
+    def test_app_icon_and_self_check(self):
+        self.assertFalse(main._load_app_icon().isNull())
+        self.assertEqual(main._self_check(), 0)
+
