@@ -58,6 +58,43 @@ questions = [
 for kind in ('Tracing / handwriting', 'Draw / colour', 'Ordering / sorting', 'Circle / tick', 'Counting'):
     questions.append({'type': kind, 'text': f'AUDIT {kind.upper()} · Complete this activity.', 'answer_style': 'Box', 'answer_lines': 2})
 
+questions.extend([
+    {
+        'type': 'Short/Long Question',
+        'text': 'AUDIT RICH · Identify the bold, italic, and underlined words.',
+        'text_html': '<p style="margin-top:0px; margin-bottom:0px;">AUDIT RICH · Identify the <b>bold</b>, <i>italic</i>, and <u>underlined</u> words.</p>',
+        'answer_style': 'Lines',
+        'answer_lines': 1,
+    },
+    {
+        'type': 'Words / Sentences',
+        'text': 'AUDIT WORDS LINES · Make sentences using each word.',
+        'words': ['honest', 'brave', 'garden'],
+        'words_layout': 'word_lines',
+        'words_line_style': 'Lines',
+        'words_lines_per_word': 2,
+        'words_numbered': True,
+    },
+    {
+        'type': 'Words / Sentences',
+        'text': 'AUDIT WORDS COLS · Use the words in sentences on your sheet.',
+        'words': ['honest', 'brave', 'garden', 'school', 'friend', 'kind', 'library', 'peace'],
+        'words_layout': 'columns',
+        'words_columns': 4,
+        'words_numbered': True,
+    },
+    {
+        'type': 'Comprehension passage',
+        'text': 'AUDIT COMPREHENSION · Read the passage and answer the questions.',
+        'passage': 'The library was quiet except for turning pages.\nAmina found an old map tucked inside a history book.',
+        'passage_html': '<p style="margin-top:0px; margin-bottom:0px;">The library was <b>quiet</b> except for turning pages.</p><p style="margin-top:0px; margin-bottom:0px;">Amina found an <u>old map</u> tucked inside a <i>history book</i>.</p>',
+        'subquestions': [
+            {'text': 'Where was Amina?', 'answer_style': 'Lines', 'answer_lines': 1},
+            {'text': 'What did she find?', 'options': ['A key', 'An old map', 'A coin'], 'answer_style': 'None', 'answer_lines': 1},
+        ],
+    },
+])
+
 exam = {
     'school': 'DAR-E-ARQAM SCHOOLS · GULSHAN CAMPUS', 'test': 'Feature Matrix Assessment',
     'code': 'QA-ALL-01', 'session': '2026–27', 'paper_date': '15 March 2027',
@@ -77,7 +114,7 @@ def require_content(document, expected):
 
 with_answers = make_document(exam, True)
 without_answers = make_document(exam, False)
-required = ['AUDIT MCQ', 'AUDIT URDU', 'AUDIT ACTIVITY', 'AUDIT EQUATION', 'AUDIT COUNTING']
+required = ['AUDIT MCQ', 'AUDIT URDU', 'AUDIT ACTIVITY', 'AUDIT EQUATION', 'AUDIT COUNTING', 'AUDIT RICH', 'AUDIT WORDS LINES', 'AUDIT WORDS COLS', 'AUDIT COMPREHENSION']
 require_content(with_answers, required)
 require_content(without_answers, required)
 if 'height="76"' not in with_answers.toHtml() or 'height="76"' in without_answers.toHtml():

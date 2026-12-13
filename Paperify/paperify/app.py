@@ -5,8 +5,8 @@ import os
 import re
 import sys
 from pathlib import Path
-from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QFont, QIcon, QImage, QPixmap, QShortcut, QKeySequence, QTextCursor
+from PySide6.QtCore import QEvent, Qt, QTimer
+from PySide6.QtGui import QFont, QIcon, QImage, QPixmap, QShortcut, QKeySequence, QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import (QApplication, QWidget, QMainWindow, QVBoxLayout, QHBoxLayout,
     QLabel, QTextEdit, QPushButton, QComboBox, QTreeWidget, QTreeWidgetItem, QMessageBox,
     QLineEdit, QSpinBox, QFormLayout, QGroupBox, QFileDialog, QDialog, QDialogButtonBox,
@@ -20,7 +20,7 @@ from .layout_editor import ImageLayout
 from .activity_layout import ActivityGridCanvas
 from .equations import EquationDialog, image_to_base64
 
-TYPES = ['Short/Long Question', 'Multiple choice', 'Fill in the blanks', 'True / False', 'Match Columns', 'Picture prompt', 'Picture choice', 'Clock', 'Multi-column activity', 'Tracing / handwriting', 'Draw / colour', 'Ordering / sorting', 'Circle / tick', 'Counting', 'Sentence completion']
+TYPES = ['Short/Long Question', 'Multiple choice', 'Fill in the blanks', 'True / False', 'Match Columns', 'Words / Sentences', 'Comprehension passage', 'Picture prompt', 'Picture choice', 'Clock', 'Multi-column activity', 'Tracing / handwriting', 'Draw / colour', 'Ordering / sorting', 'Circle / tick', 'Counting', 'Sentence completion']
 STYLES = ['None', 'Lines', 'Four-line English', 'Blank space', 'Box']
 
 def blank_exam():
@@ -183,11 +183,25 @@ class App(QMainWindow):
         qform = QFormLayout(); qform.setVerticalSpacing(12); qform.setHorizontalSpacing(22); ql.addSpacing(8); ql.addLayout(qform)
         self.section = QComboBox(); self.kind = QComboBox(); self.kind.addItems(TYPES); self.kind.currentTextChanged.connect(self.update_type)
         qform.addRow('Section', self.section); qform.addRow('Question type', self.kind)
-        label = QLabel('Question or instruction'); label.setObjectName('fieldLabel'); ql.addWidget(label)
-        self.text = PaperEditor(); self.text.setFont(self.urdu_ui_font); self.text.setPlaceholderText('Write your question here — English, اردو, or both'); self.text.setLayoutDirection(Qt.LayoutDirection.LayoutDirectionAuto); self.text.setMinimumHeight(105); self.text.setMaximumHeight(150); ql.addWidget(self.text)
+        text_header = QHBoxLayout()
+        label = QLabel('Question or instruction'); label.setObjectName('fieldLabel'); text_header.addWidget(label, 1)
+        self.q_bold_btn = QPushButton('B'); self.q_bold_btn.setObjectName('formatButton'); self.q_bold_btn.setCheckable(True); self.q_bold_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus); self.q_bold_btn.setToolTip('Bold (Ctrl+B)'); self.q_bold_btn.setFixedWidth(34)
+        self.q_italic_btn = QPushButton('I'); self.q_italic_btn.setObjectName('formatButton'); self.q_italic_btn.setCheckable(True); self.q_italic_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus); self.q_italic_btn.setToolTip('Italic (Ctrl+I)'); self.q_italic_btn.setFixedWidth(34)
+        self.q_underline_btn = QPushButton('U'); self.q_underline_btn.setObjectName('formatButton'); self.q_underline_btn.setCheckable(True); self.q_underline_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus); self.q_underline_btn.setToolTip('Underline (Ctrl+U)'); self.q_underline_btn.setFixedWidth(34)
+        self.q_bold_btn.setStyleSheet('font-weight: bold;')
+        self.q_italic_btn.setStyleSheet('font-style: italic;')
+        self.q_underline_btn.setStyleSheet('text-decoration: underline;')
+        self.q_bold_btn.clicked.connect(lambda: self._apply_question_format('bold'))
+        self.q_italic_btn.clicked.connect(lambda: self._apply_question_format('italic'))
+        self.q_underline_btn.clicked.connect(lambda: self._apply_question_format('underline'))
+        text_header.addWidget(self.q_bold_btn); text_header.addWidget(self.q_italic_btn); text_header.addWidget(self.q_underline_btn)
+        ql.addLayout(text_header)
+        self.text = PaperEditor(); self.text.setFont(self.urdu_ui_font); self.text.setPlaceholderText('Write your question here — English, اردو, or both (Ctrl+B / Ctrl+I / Ctrl+U)'); self.text.setLayoutDirection(Qt.LayoutDirection.LayoutDirectionAuto); self.text.setMinimumHeight(105); self.text.setMaximumHeight(150); ql.addWidget(self.text)
+        self._active_q_editor = self.text
         self.equation = ''
         self.equation_image = ''
         self.equation_button = QPushButton('Insert maths equation…')
+        self.equation_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.equation_button.clicked.connect(self.edit_equation)
         self.equation_button.setToolTip('Insert a MathLive equation exactly where the text cursor is.')
         ql.addWidget(self.equation_button)
@@ -195,6 +209,53 @@ class App(QMainWindow):
         self.extra = QTextEdit(); self.extra.setFont(self.urdu_ui_font); self.extra.setPlaceholderText('One item per line'); self.extra.setMinimumHeight(90); self.extra.setMaximumHeight(140); self.extra.setLayoutDirection(Qt.LayoutDirection.LayoutDirectionAuto); ql.addWidget(self.extra)
         self.match_label = QLabel('Column B · one item per line'); self.match_label.setObjectName('fieldLabel'); ql.addWidget(self.match_label)
         self.match = QTextEdit(); self.match.setFont(self.urdu_ui_font); self.match.setPlaceholderText('One item per line'); self.match.setMinimumHeight(90); self.match.setMaximumHeight(140); self.match.setLayoutDirection(Qt.LayoutDirection.LayoutDirectionAuto); ql.addWidget(self.match)
+
+        self.words_group = QGroupBox('Words / Sentences')
+        words_layout = QVBoxLayout(self.words_group)
+        words_help = QLabel('Enter one word or phrase per line. Choose lines beside each word or a compact multi-column word list.')
+        words_help.setObjectName('subtle'); words_help.setWordWrap(True); words_layout.addWidget(words_help)
+        self.words_input = QTextEdit(); self.words_input.setFont(self.urdu_ui_font); self.words_input.setPlaceholderText('One word or phrase per line'); self.words_input.setMinimumHeight(85); self.words_input.setMaximumHeight(140); self.words_input.setLayoutDirection(Qt.LayoutDirection.LayoutDirectionAuto); words_layout.addWidget(self.words_input)
+        words_opts = QHBoxLayout(); words_layout.addLayout(words_opts)
+        words_opts.addWidget(QLabel('Layout'))
+        self.words_layout = QComboBox(); self.words_layout.addItems(['Word + sentence lines', 'Multi-column word list']); self.words_layout.currentIndexChanged.connect(self.update_words_mode); words_opts.addWidget(self.words_layout, 1)
+        self.words_numbered = QCheckBox('Number words'); self.words_numbered.setChecked(True); words_opts.addWidget(self.words_numbered)
+        words_detail = QHBoxLayout(); words_layout.addLayout(words_detail)
+        self.words_style_label = QLabel('Line style'); words_detail.addWidget(self.words_style_label)
+        self.words_line_style = QComboBox(); self.words_line_style.addItems(['Lines', 'Four-line English']); words_detail.addWidget(self.words_line_style)
+        self.words_lines_label = QLabel('Lines per word'); words_detail.addWidget(self.words_lines_label)
+        self.words_lines_per_word = QSpinBox(); self.words_lines_per_word.setRange(1, 6); self.words_lines_per_word.setValue(2); words_detail.addWidget(self.words_lines_per_word)
+        self.words_cols_label = QLabel('Columns'); words_detail.addWidget(self.words_cols_label)
+        self.words_columns = QSpinBox(); self.words_columns.setRange(2, 6); self.words_columns.setValue(4); words_detail.addWidget(self.words_columns)
+        words_detail.addStretch()
+        ql.addWidget(self.words_group)
+
+        self.comp_items, self.comp_selected, self._updating_comp = [], -1, False
+        self.comp_group = QGroupBox('Comprehension passage and questions')
+        comp_layout = QVBoxLayout(self.comp_group)
+        comp_layout.addWidget(QLabel('Passage'))
+        self.comp_passage = PaperEditor(); self.comp_passage.setFont(self.urdu_ui_font); self.comp_passage.setPlaceholderText('Enter or paste the reading passage here (supports Bold, Italic, Underline and English/Urdu)'); self.comp_passage.setLayoutDirection(Qt.LayoutDirection.LayoutDirectionAuto); self.comp_passage.setMinimumHeight(115); self.comp_passage.setMaximumHeight(210); comp_layout.addWidget(self.comp_passage)
+        comp_q_header = QHBoxLayout(); comp_layout.addLayout(comp_q_header)
+        comp_q_header.addWidget(QLabel('Questions on passage'), 1)
+        comp_add = QPushButton('+ Question'); comp_add.clicked.connect(self.add_comp_question); comp_q_header.addWidget(comp_add)
+        comp_up = QPushButton('Up'); comp_up.clicked.connect(lambda: self.move_comp_question(-1)); comp_q_header.addWidget(comp_up)
+        comp_down = QPushButton('Down'); comp_down.clicked.connect(lambda: self.move_comp_question(1)); comp_q_header.addWidget(comp_down)
+        comp_remove = QPushButton('Remove'); comp_remove.clicked.connect(self.remove_comp_question); comp_q_header.addWidget(comp_remove)
+        self.comp_list = QListWidget(); self.comp_list.setMaximumHeight(110); self.comp_list.currentRowChanged.connect(self.comp_question_selected); comp_layout.addWidget(self.comp_list)
+        comp_layout.addWidget(QLabel('Selected sub-question'))
+        self.comp_q_text = PaperEditor(); self.comp_q_text.setFont(self.urdu_ui_font); self.comp_q_text.setPlaceholderText('Type the sub-question prompt here (supports Bold, Italic, Underline)'); self.comp_q_text.setLayoutDirection(Qt.LayoutDirection.LayoutDirectionAuto); self.comp_q_text.setMinimumHeight(68); self.comp_q_text.setMaximumHeight(110); self.comp_q_text.textChanged.connect(self.update_comp_question); comp_layout.addWidget(self.comp_q_text)
+        comp_layout.addWidget(QLabel('MCQ options (optional · one per line)'))
+        self.comp_q_options = QTextEdit(); self.comp_q_options.setFont(self.urdu_ui_font); self.comp_q_options.setPlaceholderText('Leave blank for an open-ended question, or enter options one per line'); self.comp_q_options.setMinimumHeight(54); self.comp_q_options.setMaximumHeight(85); self.comp_q_options.setLayoutDirection(Qt.LayoutDirection.LayoutDirectionAuto); self.comp_q_options.textChanged.connect(self.update_comp_question); comp_layout.addWidget(self.comp_q_options)
+        comp_ans = QHBoxLayout(); comp_layout.addLayout(comp_ans)
+        comp_ans.addWidget(QLabel('Answer space'))
+        self.comp_q_answer_style = QComboBox(); self.comp_q_answer_style.addItems(STYLES); self.comp_q_answer_style.currentTextChanged.connect(self.update_comp_question); comp_ans.addWidget(self.comp_q_answer_style, 1)
+        comp_ans.addWidget(QLabel('Size'))
+        self.comp_q_answer_lines = QSpinBox(); self.comp_q_answer_lines.setRange(1, 20); self.comp_q_answer_lines.setValue(2); self.comp_q_answer_lines.valueChanged.connect(self.update_comp_question); comp_ans.addWidget(self.comp_q_answer_lines)
+        ql.addWidget(self.comp_group)
+
+        for q_ed in (self.text, self.comp_passage, self.comp_q_text):
+            q_ed.installEventFilter(self)
+            q_ed.currentCharFormatChanged.connect(lambda _fmt, ed=q_ed: self._sync_question_format_buttons(ed))
+
         row = QHBoxLayout(); ql.addLayout(row); self.image_label = QLabel('No image attached'); self.image_label.setObjectName('subtle'); row.addWidget(self.image_label, 1)
         button = QPushButton('Attach image'); button.clicked.connect(self.attach_image); row.addWidget(button)
         button = QPushButton('Remove'); button.clicked.connect(self.remove_image); row.addWidget(button)
@@ -268,12 +329,16 @@ class App(QMainWindow):
         menu_button = QPushButton('Edit')
         menu_button.setMenu(edit_menu)
         toolbar.addWidget(menu_button)
-        bold = QPushButton('Bold')
-        bold.clicked.connect(lambda: self.preview.setFontWeight(400 if self.preview.fontWeight() >= 700 else 700))
-        toolbar.addWidget(bold)
-        italic = QPushButton('Italic')
-        italic.clicked.connect(lambda: self.preview.setFontItalic(not self.preview.fontItalic()))
-        toolbar.addWidget(italic)
+        self.p_bold_btn = QPushButton('Bold'); self.p_bold_btn.setObjectName('formatButton'); self.p_bold_btn.setCheckable(True); self.p_bold_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.p_bold_btn.clicked.connect(self.preview.toggle_bold)
+        toolbar.addWidget(self.p_bold_btn)
+        self.p_italic_btn = QPushButton('Italic'); self.p_italic_btn.setObjectName('formatButton'); self.p_italic_btn.setCheckable(True); self.p_italic_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.p_italic_btn.clicked.connect(self.preview.toggle_italic)
+        toolbar.addWidget(self.p_italic_btn)
+        self.p_underline_btn = QPushButton('Underline'); self.p_underline_btn.setObjectName('formatButton'); self.p_underline_btn.setCheckable(True); self.p_underline_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.p_underline_btn.clicked.connect(self.preview.toggle_underline)
+        toolbar.addWidget(self.p_underline_btn)
+        self.preview.currentCharFormatChanged.connect(self._sync_preview_format_buttons)
         for label, align in [('Left', Qt.AlignmentFlag.AlignLeft), ('Center', Qt.AlignmentFlag.AlignHCenter),
                              ('Right', Qt.AlignmentFlag.AlignRight)]:
             button = QPushButton(label)
@@ -288,6 +353,7 @@ class App(QMainWindow):
         self.layout_hint = QLabel('Add an image to a question to arrange it here.'); self.layout_hint.setObjectName('subtle'); self.layout_hint.setWordWrap(True); place_layout.addWidget(self.layout_hint); place_layout.addStretch()
         preview_split.addWidget(placement); preview_split.setSizes([600, 300])
         self.tabs.addWidget(preview_page); self.tabs.currentChanged.connect(self.tab_changed)
+        self.update_words_mode()
         self.update_type(); self.update_outline_actions()
         self.setStyleSheet("""
             QMainWindow, QWidget#appRoot { background: #f4f6f9; color: #202b3b; }
@@ -307,6 +373,8 @@ class App(QMainWindow):
             QPushButton { background: white; border: 1px solid #bfced8; border-radius: 6px; padding: 8px 13px; font-weight: 600; }
             QPushButton:hover { background: #e5f3f0; border-color: #7abeb1; }
             QPushButton:disabled { color: #a0aeba; background: #f2f4f6; border-color: #dbe3e9; }
+            QPushButton#formatButton { padding: 5px 9px; }
+            QPushButton#formatButton:checked { background: #183963; color: white; border-color: #183963; }
             QPushButton#headerButton { background: #263d52; color: white; border-color: #496074; }
             QPushButton#headerButton:hover { background: #35566c; }
             QPushButton#primaryButton { background: #214c79; color: white; border-color: #214c79; }
@@ -324,6 +392,31 @@ class App(QMainWindow):
             QScrollArea { background: transparent; }
             QTextEdit#paperPreview { background: white; padding: 24px; }
         """)
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.Type.FocusIn and obj in (self.text, self.comp_passage, self.comp_q_text):
+            self._active_q_editor = obj
+            self._sync_question_format_buttons(obj)
+        return super().eventFilter(obj, event)
+    def _apply_question_format(self, mode):
+        editor = self._active_q_editor or self.text
+        if mode == 'bold':
+            editor.toggle_bold()
+        elif mode == 'italic':
+            editor.toggle_italic()
+        elif mode == 'underline':
+            editor.toggle_underline()
+        self._sync_question_format_buttons(editor)
+    def _sync_question_format_buttons(self, editor=None):
+        editor = editor or self._active_q_editor or self.text
+        if editor is not self._active_q_editor:
+            return
+        self.q_bold_btn.setChecked(editor.fontWeight() >= QFont.Weight.Bold)
+        self.q_italic_btn.setChecked(editor.fontItalic())
+        self.q_underline_btn.setChecked(editor.fontUnderline())
+    def _sync_preview_format_buttons(self, *args):
+        self.p_bold_btn.setChecked(self.preview.fontWeight() >= QFont.Weight.Bold)
+        self.p_italic_btn.setChecked(self.preview.fontItalic())
+        self.p_underline_btn.setChecked(self.preview.fontUnderline())
     def update_outline_actions(self):
         selected = self.tree.currentItem() is not None
         self.edit_outline.setEnabled(selected); self.delete_outline.setEnabled(selected)
@@ -339,7 +432,8 @@ class App(QMainWindow):
         # PaperEditor owns MathLive and inserts the rendered equation at the
         # current cursor, so maths is part of the sentence rather than a
         # detached field below the question.
-        self.text.edit_equation()
+        editor = self._active_q_editor if self._active_q_editor in (self.text, self.comp_q_text) else self.text
+        editor.edit_equation()
         self.equation = ''
         self.equation_image = ''
         self.equation_button.setText('Insert maths equation…')
@@ -352,7 +446,16 @@ class App(QMainWindow):
         self.equation_button.setToolTip(source)
 
     def editor_has_content(self):
-        return bool(self.equation or self.text.toPlainText().strip() or self.extra.toPlainText().strip() or self.match.toPlainText().strip() or self.image or self.clock.text().strip() or self.activity_items)
+        has_comp_q = any(
+            (sq.get('text') or '').strip() or any(str(o).strip() for o in sq.get('options', []))
+            for sq in self.comp_items
+        )
+        return bool(
+            self.equation or self.text.toPlainText().strip() or self.extra.toPlainText().strip()
+            or self.match.toPlainText().strip() or self.words_input.toPlainText().strip()
+            or self.comp_passage.toPlainText().strip() or has_comp_q
+            or self.image or self.clock.text().strip() or self.activity_items
+        )
     def tab_changed(self, index):
         if index == 2: self.refresh_preview()
 
@@ -426,11 +529,130 @@ class App(QMainWindow):
         self.activity_items = [dict(item) for item in items]
         self.activity_tile_selected(self.activity_canvas.selected)
 
+    def update_words_mode(self, *args):
+        word_lines = self.words_layout.currentIndex() == 0
+        self.words_style_label.setVisible(word_lines)
+        self.words_line_style.setVisible(word_lines)
+        self.words_lines_label.setVisible(word_lines)
+        self.words_lines_per_word.setVisible(word_lines)
+        self.words_cols_label.setVisible(not word_lines)
+        self.words_columns.setVisible(not word_lines)
+
+    def load_words(self, data=None):
+        data = data or {}
+        self.words_input.setPlainText('\n'.join(data.get('words', [])))
+        layout = data.get('words_layout', 'word_lines')
+        self.words_layout.setCurrentIndex(1 if layout == 'columns' else 0)
+        self.words_numbered.setChecked(bool(data.get('words_numbered', True)))
+        style = data.get('words_line_style', 'Lines')
+        self.words_line_style.setCurrentText(style if style in ('Lines', 'Four-line English') else 'Lines')
+        self.words_lines_per_word.setValue(max(1, min(6, int(data.get('words_lines_per_word', 2)))))
+        self.words_columns.setValue(max(2, min(6, int(data.get('words_columns', 4)))))
+        self.update_words_mode()
+
+    @staticmethod
+    def _comp_item_label(idx, item):
+        prefix = f'({chr(97 + idx)})' if idx < 26 else f'({idx + 1})'
+        summary = (item.get('text') or '').replace('\n', ' ').strip() or 'New sub-question'
+        return f'{prefix} {summary[:60]}'
+
+    def _refresh_comp_list(self, selected=None):
+        self._updating_comp = True
+        self.comp_list.clear()
+        for idx, item in enumerate(self.comp_items):
+            self.comp_list.addItem(self._comp_item_label(idx, item))
+        if selected is None:
+            selected = self.comp_selected
+        if 0 <= selected < len(self.comp_items):
+            self.comp_list.setCurrentRow(selected)
+        self._updating_comp = False
+        self.comp_question_selected(self.comp_list.currentRow())
+
+    def load_comprehension(self, data=None):
+        data = data or {}
+        self._updating_comp = True
+        if data.get('passage_html'):
+            self.comp_passage.setHtml(data['passage_html'])
+        else:
+            self.comp_passage.setPlainText(data.get('passage', ''))
+        subs = [copy.deepcopy(sq) for sq in (data.get('subquestions') or []) if isinstance(sq, dict)]
+        if not subs and self.kind.currentText() == 'Comprehension passage':
+            subs = [{'text': '', 'text_html': '', 'options': [], 'answer_style': 'None', 'answer_lines': 2}]
+        self.comp_items = subs
+        self.comp_selected = 0 if self.comp_items else -1
+        self._updating_comp = False
+        self._refresh_comp_list(self.comp_selected)
+
+    def comp_question_selected(self, row):
+        if self._updating_comp:
+            return
+        self.comp_selected = row
+        self._updating_comp = True
+        item = self.comp_items[row] if 0 <= row < len(self.comp_items) else None
+        enabled = item is not None
+        self.comp_q_text.setEnabled(enabled)
+        self.comp_q_options.setEnabled(enabled)
+        self.comp_q_answer_style.setEnabled(enabled)
+        self.comp_q_answer_lines.setEnabled(enabled)
+        if item is not None:
+            if item.get('text_html'):
+                self.comp_q_text.setHtml(item['text_html'])
+            else:
+                self.comp_q_text.setPlainText(item.get('text', ''))
+            self.comp_q_options.setPlainText('\n'.join(item.get('options', [])))
+            self.comp_q_answer_style.setCurrentText(item.get('answer_style', 'None'))
+            self.comp_q_answer_lines.setValue(max(1, min(20, int(item.get('answer_lines', 2)))))
+        else:
+            self.comp_q_text.clear()
+            self.comp_q_options.clear()
+            self.comp_q_answer_style.setCurrentText('None')
+            self.comp_q_answer_lines.setValue(2)
+        self._updating_comp = False
+
+    def update_comp_question(self, *args):
+        if self._updating_comp or not (0 <= self.comp_selected < len(self.comp_items)):
+            return
+        item = self.comp_items[self.comp_selected]
+        item['text'] = self.comp_q_text.toPlainText().replace('\ufffc', ' [equation] ')
+        item['text_html'] = self.comp_q_text.toHtml()
+        item['options'] = [x for x in self.comp_q_options.toPlainText().splitlines() if x.strip()]
+        item['answer_style'] = self.comp_q_answer_style.currentText()
+        item['answer_lines'] = self.comp_q_answer_lines.value()
+        list_item = self.comp_list.item(self.comp_selected)
+        if list_item is not None:
+            list_item.setText(self._comp_item_label(self.comp_selected, item))
+
+    def add_comp_question(self):
+        default_style = self.comp_q_answer_style.currentText() if self.comp_items else 'None'
+        default_lines = self.comp_q_answer_lines.value() if self.comp_items else 2
+        self.comp_items.append({'text': '', 'text_html': '', 'options': [], 'answer_style': default_style, 'answer_lines': default_lines})
+        self._refresh_comp_list(len(self.comp_items) - 1)
+        self.comp_q_text.setFocus()
+
+    def move_comp_question(self, delta):
+        idx = self.comp_selected
+        new_idx = idx + delta
+        if 0 <= idx < len(self.comp_items) and 0 <= new_idx < len(self.comp_items):
+            self.comp_items[idx], self.comp_items[new_idx] = self.comp_items[new_idx], self.comp_items[idx]
+            self._refresh_comp_list(new_idx)
+
+    def remove_comp_question(self):
+        if 0 <= self.comp_selected < len(self.comp_items):
+            del self.comp_items[self.comp_selected]
+            nxt = min(self.comp_selected, len(self.comp_items) - 1)
+            self._refresh_comp_list(nxt)
+
     def update_type(self):
         kind = self.kind.currentText(); options = kind in ('MCQ','Multiple choice','Picture choice'); matching = kind == 'Match Columns'
         self.extra_label.setVisible(options or matching); self.extra.setVisible(options or matching)
         self.extra_label.setText('Options: one per line' if options else 'Column A: one item per line')
         self.match_label.setVisible(matching); self.match.setVisible(matching); self.clock.setVisible(kind == 'Clock'); self.activity_group.setVisible(kind == 'Multi-column activity')
+        self.words_group.setVisible(kind == 'Words / Sentences')
+        is_comp = kind == 'Comprehension passage'
+        if is_comp and not self.comp_items:
+            self.comp_items = [{'text': '', 'text_html': '', 'options': [], 'answer_style': 'None', 'answer_lines': 2}]
+            self._refresh_comp_list(0)
+        self.comp_group.setVisible(is_comp)
     def changed(self, *args):
         if not self.loading:
             self.status.setText('Saving…'); self.header_title.setText(self.fields['test'].text().strip() or 'Untitled test'); self.timer.start()
@@ -571,7 +793,8 @@ class App(QMainWindow):
             self.section.addItem(sec.get('name','Section'))
             item=QTreeWidgetItem(self.tree,[sec.get('name','Section')]); item.setData(0,Qt.ItemDataRole.UserRole,sec); item.setFlags(item.flags() | Qt.ItemFlag.ItemIsDropEnabled)
             for q in sec.get('questions',[]):
-                child=QTreeWidgetItem(item,[f"{q.get('type','Question')}: {(q.get('text') or q.get('equation', ''))[:70]}"]); child.setData(0,Qt.ItemDataRole.UserRole,q); child.setFlags(child.flags() & ~Qt.ItemFlag.ItemIsDropEnabled)
+                summary = (q.get('text') or q.get('passage') or q.get('equation') or ', '.join(q.get('words', [])) or '')
+                child=QTreeWidgetItem(item,[f"{q.get('type','Question')}: {summary[:70]}"]); child.setData(0,Qt.ItemDataRole.UserRole,q); child.setFlags(child.flags() & ~Qt.ItemFlag.ItemIsDropEnabled)
             item.setExpanded(True)
         count = sum(len(sec.get('questions', [])) for sec in self.exam['sections'])
         self.outline_summary.setText(f"{len(self.exam['sections'])} sections  ·  {count} questions")
@@ -636,6 +859,8 @@ class App(QMainWindow):
         else:
             self.text.setPlainText(data.get('text',''))
         self.load_activity(data.get('activity_grid'))
+        self.load_words(data)
+        self.load_comprehension(data)
         self.extra.setPlainText('\n'.join(data.get('options',[]) if kind in ('MCQ','Multiple choice','Picture choice') else data.get('col_a',[]))); self.match.setPlainText('\n'.join(data.get('col_b',[])))
         self.image=data.get('image','')
         try: img = QImage.fromData(base64.b64decode(self.image, validate=True))
@@ -646,7 +871,9 @@ class App(QMainWindow):
         self.set_equation('')
         self.remove_image()
         self.load_activity()
-        self.edit_item=None; self.text.clear(); self.extra.clear(); self.match.clear(); self.image=''; self.image_label.setText('No image'); self.clock.clear(); self.answer_style.setCurrentText('None'); self.answer_lines.setValue(3); self.save_q.setText('Add question'); self.editor_heading.setText('Create a question')
+        self.load_words()
+        self.edit_item=None; self.text.clear(); self.text.setCurrentCharFormat(QTextCharFormat()); self.comp_passage.setCurrentCharFormat(QTextCharFormat()); self.comp_q_text.setCurrentCharFormat(QTextCharFormat()); self.load_comprehension(); self.extra.clear(); self.match.clear(); self.image=''; self.image_label.setText('No image'); self.clock.clear(); self.answer_style.setCurrentText('None'); self.answer_lines.setValue(3); self.save_q.setText('Add question'); self.editor_heading.setText('Create a question')
+        self._active_q_editor = self.text; self._sync_question_format_buttons(self.text)
     def attach_image(self):
         path,_=QFileDialog.getOpenFileName(self,'Choose image','','Images (*.png *.jpg *.jpeg *.bmp *.webp)')
         if path:
@@ -672,12 +899,28 @@ class App(QMainWindow):
     def save_question(self):
         s=self.section.currentIndex()
         if s<0: QMessageBox.warning(self,'Section needed','Add a section first.'); return False
-        if not self.text.toPlainText().strip() and not self.image and not self.equation and not self.activity_items: QMessageBox.warning(self,'Question needed','Enter a question, equation, image, or activity tiles.'); return False
-        if self.kind.currentText() == 'Clock' and self.clock.text().strip():
+        kind=self.kind.currentText()
+        if kind == 'Words / Sentences':
+            words = [w.strip() for w in self.words_input.toPlainText().splitlines() if w.strip()]
+            if not words:
+                QMessageBox.warning(self, 'Words needed', 'Enter at least one word or phrase.'); return False
+        elif kind == 'Comprehension passage':
+            self.update_comp_question()
+            if not self.comp_passage.toPlainText().strip() and '<img' not in self.comp_passage.toHtml().lower():
+                QMessageBox.warning(self, 'Passage needed', 'Enter the reading passage for this comprehension question.'); return False
+            comp_subs = [
+                copy.deepcopy(sq) for sq in self.comp_items
+                if (sq.get('text') or '').strip() or sq.get('options') or '<img' in (sq.get('text_html') or '').lower()
+            ]
+            if not comp_subs:
+                QMessageBox.warning(self, 'Questions needed', 'Add at least one sub-question for the passage.'); return False
+        elif not self.text.toPlainText().strip() and not self.image and not self.equation and not self.activity_items:
+            QMessageBox.warning(self,'Question needed','Enter a question, equation, image, or activity tiles.'); return False
+        if kind == 'Clock' and self.clock.text().strip():
             match = re.fullmatch(r'\s*(\d{1,2}):(\d{2})\s*', self.clock.text())
             if not match or not (1 <= int(match.group(1)) <= 12 and 0 <= int(match.group(2)) <= 59):
                 QMessageBox.warning(self, 'Invalid time', 'Enter a time from 1:00 to 12:59, or leave it empty for a blank clock.'); return False
-        if self.kind.currentText() == 'Multi-column activity':
+        if kind == 'Multi-column activity':
             if not self.activity_items:
                 QMessageBox.warning(self, 'Activity needed', 'Add at least one activity tile.'); return False
             for item in self.activity_items:
@@ -699,9 +942,20 @@ class App(QMainWindow):
             self.text.insert_equation(self.equation, image)
         question_html = self.text.toHtml()
         question_text = self.text.toPlainText().replace('\ufffc', ' [equation] ')
-        kind=self.kind.currentText(); q={'equation': self.equation, 'equation_image': self.equation_image, 'text_html': question_html, 'image_x': self.draft_layout.x, 'image_y': self.draft_layout.y, 'image_width': self.draft_layout.width_ratio, 'type':kind,'text':question_text,'image':self.image,'answer_style':self.answer_style.currentText(),'answer_lines':self.answer_lines.value(),'clock':self.clock.text(),'activity_grid': {'columns': self.activity_columns.value(), 'items': copy.deepcopy(self.activity_items)}}
+        q={'equation': self.equation, 'equation_image': self.equation_image, 'text_html': question_html, 'image_x': self.draft_layout.x, 'image_y': self.draft_layout.y, 'image_width': self.draft_layout.width_ratio, 'type':kind,'text':question_text,'image':self.image,'answer_style':self.answer_style.currentText(),'answer_lines':self.answer_lines.value(),'clock':self.clock.text(),'activity_grid': {'columns': self.activity_columns.value(), 'items': copy.deepcopy(self.activity_items)}}
         if kind in ('Multiple choice','Picture choice'): q['options']=[x for x in self.extra.toPlainText().splitlines() if x.strip()]
         if kind=='Match Columns': q['col_a']=self.extra.toPlainText().splitlines(); q['col_b']=self.match.toPlainText().splitlines()
+        if kind == 'Words / Sentences':
+            q['words'] = words
+            q['words_layout'] = 'columns' if self.words_layout.currentIndex() == 1 else 'word_lines'
+            q['words_numbered'] = self.words_numbered.isChecked()
+            q['words_line_style'] = self.words_line_style.currentText()
+            q['words_lines_per_word'] = self.words_lines_per_word.value()
+            q['words_columns'] = self.words_columns.value()
+        if kind == 'Comprehension passage':
+            q['passage'] = self.comp_passage.toPlainText()
+            q['passage_html'] = self.comp_passage.toHtml()
+            q['subquestions'] = comp_subs
         if self.edit_item:
             old_s,old_q=self.edit_item; del self.exam['sections'][old_s]['questions'][old_q]
             if old_s==s: self.exam['sections'][s]['questions'].insert(old_q,q)

@@ -2,7 +2,7 @@
 import json
 
 from PySide6.QtCore import QByteArray, QMimeData, QPointF, QRectF, Qt, QUrl
-from PySide6.QtGui import QColor, QDrag, QImage, QPainter, QPen, QPixmap, QTextCursor, QTextDocument, QTextFormat, QTextImageFormat
+from PySide6.QtGui import QColor, QDrag, QFont, QImage, QKeySequence, QPainter, QPen, QPixmap, QTextCursor, QTextDocument, QTextFormat, QTextImageFormat
 from PySide6.QtWidgets import QApplication, QFileDialog, QInputDialog, QMessageBox, QTextEdit
 
 from .document import clock_png, image_geometry, image_url
@@ -22,6 +22,30 @@ class PaperEditor(QTextEdit):
         self._canvas_image_cursor = None
         self._canvas_image_rect = QRectF()
         self._resize_state = None
+
+    def toggle_bold(self):
+        self.setFontWeight(QFont.Weight.Normal if self.fontWeight() >= QFont.Weight.Bold else QFont.Weight.Bold)
+
+    def toggle_italic(self):
+        self.setFontItalic(not self.fontItalic())
+
+    def toggle_underline(self):
+        self.setFontUnderline(not self.fontUnderline())
+
+    def keyPressEvent(self, event):
+        if event.matches(QKeySequence.StandardKey.Bold):
+            self.toggle_bold()
+            event.accept()
+            return
+        if event.matches(QKeySequence.StandardKey.Italic):
+            self.toggle_italic()
+            event.accept()
+            return
+        if event.matches(QKeySequence.StandardKey.Underline):
+            self.toggle_underline()
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
     def insert_image(self, image):
         fmt = QTextImageFormat()

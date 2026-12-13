@@ -326,3 +326,154 @@ class WorkflowTests(unittest.TestCase):
         self.assertFalse(main._load_app_icon().isNull())
         self.assertEqual(main._self_check(), 0)
 
+    def test_bold_italic_underline_shortcuts_and_toolbar_in_question_and_paper_editor(self):
+        from PySide6.QtGui import QFont, QTextCursor
+        from paperify.document import make_document
+
+        w = self.window
+        w.exam['sections'].append({'name': 'Formatting', 'questions': []})
+        w.rebuild()
+        w.tabs.setCurrentIndex(1)
+        w.show()
+        app.processEvents()
+
+        w.text.setFocus()
+        w.text.setPlainText('bold italic underline')
+        app.processEvents()
+
+        # Bold via Ctrl+B shortcut
+        cursor = w.text.textCursor()
+        cursor.setPosition(0)
+        cursor.setPosition(4, QTextCursor.MoveMode.KeepAnchor)
+        w.text.setTextCursor(cursor)
+        QTest.keyClick(w.text, Qt.Key.Key_B, Qt.KeyboardModifier.ControlModifier)
+
+        # Italic via Ctrl+I shortcut
+        cursor.setPosition(5)
+        cursor.setPosition(11, QTextCursor.MoveMode.KeepAnchor)
+        w.text.setTextCursor(cursor)
+        QTest.keyClick(w.text, Qt.Key.Key_I, Qt.KeyboardModifier.ControlModifier)
+
+        # Underline via toolbar button (clicking button must keep editor focus & apply underline)
+        cursor.setPosition(12)
+        cursor.setPosition(21, QTextCursor.MoveMode.KeepAnchor)
+        w.text.setTextCursor(cursor)
+        w.q_underline_btn.click()
+        app.processEvents()
+
+        self.assertTrue(w.save_question())
+        doc = make_document(w.exam)
+
+        def fmt_for(word):
+            found = doc.find(word)
+            self.assertFalse(found.isNull(), f'{word} not found in rendered doc')
+            return found.charFormat()
+
+        self.assertGreaterEqual(fmt_for('bold').fontWeight(), QFont.Weight.Bold)
+        self.assertTrue(fmt_for('italic').fontItalic())
+        self.assertTrue(fmt_for('underline').fontUnderline())
+
+        # Paper editor Underline button also toggles underline cleanly
+        w.tabs.setCurrentIndex(2)
+        app.processEvents()
+        found = w.preview.document().find('bold')
+        self.assertFalse(found.isNull())
+        w.preview.setTextCursor(found)
+        w.p_underline_btn.click()
+        self.assertTrue(w.preview.textCursor().charFormat().fontUnderline())
+
+    def test_words_sentences_ui_round_trip(self):
+        w = self.window
+        w.exam['sections'].append({'name': 'Vocabulary', 'questions': []})
+        w.rebuild()
+        w.tabs.setCurrentIndex(1)
+        w.kind.setCurrentText('Words / Sentences')
+        w.text.setPlainText('Make sentences using each word:')
+        w.words_input.setPlainText('honest\nbrave\ngarden\nschool')
+        w.words_layout.setCurrentIndex(1)  # Compact word columns
+        w.words_columns.setValue(4)
+        w.words_numbered.setChecked(True)
+
+        self.assertTrue(w.save_question())
+        q = w.exam['sections'][0]['questions'][0]
+        self.assertEqual(q['type'], 'Words / Sentences')
+        self.assertEqual(q['words'], ['honest', 'brave', 'garden', 'school'])
+        self.assertEqual(q['words_layout'], 'columns')
+        self.assertEqual(q['words_columns'], 4)
+
+        w.tabs.setCurrentIndex(2)
+        for word in ('honest', 'brave', 'garden', 'school'):
+            self.assertIn(word, w.preview.toPlainText())
+
+        # Reload into editor, switch to word_lines + Four-line English, and re-save
+        w.tree.setCurrentItem(w.tree.topLevelItem(0).child(0))
+        w.edit_selected()
+        self.assertEqual(w.kind.currentText(), 'Words / Sentences')
+        self.assertEqual(w.words_layout.currentIndex(), 1)
+        self.assertEqual(w.words_columns.value(), 4)
+        w.words_layout.setCurrentIndex(0)
+        w.words_line_style.setCurrentText('Four-line English')
+        w.words_lines_per_word.setValue(3)
+        self.assertTrue(w.save_question())
+        updated = w.exam['sections'][0]['questions'][0]
+        self.assertEqual(updated['words_layout'], 'word_lines')
+        self.assertEqual(updated['words_line_style'], 'Four-line English')
+        self.assertEqual(updated['words_lines_per_word'], 3)
+
+    def test_comprehension_passage_ui_round_trip(self):
+        from PySide6.QtGui import QTextCursor
+
+        w = self.window
+        w.exam['sections'].append({'name': 'Reading', 'questions': []})
+        w.rebuild()
+        w.tabs.setCurrentIndex(1)
+        w.show()
+        app.processEvents()
+
+        w.kind.setCurrentText('Comprehension passage')
+        w.text.setPlainText('Read the passage carefully.')
+        w.comp_passage.setFocus()
+        w.comp_passage.setPlainText('Amina visited the quiet library.')
+        cursor = w.comp_passage.textCursor()
+        cursor.setPosition(18)
+        cursor.setPosition(23, QTextCursor.MoveMode.KeepAnchor)
+        w.comp_passage.setTextCursor(cursor)
+        w.q_bold_btn.click()
+
+        # First sub-question (created by default or via add)
+        w.comp_list.setCurrentRow(0)
+        w.comp_q_text.setPlainText('Where did Amina go?')
+        w.comp_q_answer_style.setCurrentText('Lines')
+        w.comp_q_answer_lines.setValue(2)
+
+        # Second sub-question with MCQ options
+        w.add_comp_question()
+        w.comp_q_text.setPlainText('How was the library?')
+        w.comp_q_options.setPlainText('Quiet\nNoisy\nClosed')
+        w.comp_q_answer_style.setCurrentText('None')
+
+        self.assertTrue(w.save_question())
+        q = w.exam['sections'][0]['questions'][0]
+        self.assertEqual(q['type'], 'Comprehension passage')
+        self.assertIn('Amina visited', q['passage'])
+        self.assertIn('font-weight:700', q['passage_html'])
+        self.assertEqual(len(q['subquestions']), 2)
+        self.assertEqual(q['subquestions'][0]['answer_style'], 'Lines')
+        self.assertEqual(q['subquestions'][1]['options'], ['Quiet', 'Noisy', 'Closed'])
+
+        w.tabs.setCurrentIndex(2)
+        plain = w.preview.toPlainText()
+        for expected in ('Amina visited', '(a) Where did Amina go?', '(b) How was the library?', 'A. Quiet', 'B. Noisy'):
+            self.assertIn(expected, plain)
+
+        # Reload into editor and confirm sub-questions & passage restore
+        w.tree.setCurrentItem(w.tree.topLevelItem(0).child(0))
+        w.edit_selected()
+        self.assertEqual(w.kind.currentText(), 'Comprehension passage')
+        self.assertEqual(w.comp_list.count(), 2)
+        w.comp_list.setCurrentRow(1)
+        self.assertEqual(w.comp_q_text.toPlainText(), 'How was the library?')
+        self.assertEqual(w.comp_q_options.toPlainText().splitlines(), ['Quiet', 'Noisy', 'Closed'])
+        w.clear_editor()
+
+

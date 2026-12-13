@@ -7,9 +7,9 @@ import unittest
 from pathlib import Path
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 from PySide6.QtCore import QBuffer, QIODevice
-from PySide6.QtGui import QImage, QColor
+from PySide6.QtGui import QImage, QColor, QFont
 from PySide6.QtWidgets import QApplication
-from paperify.document import export_pdf, image_geometry, make_document, register_urdu_font
+from paperify.document import export_pdf, image_geometry, make_document, register_urdu_font, running_document
 
 app = QApplication.instance() or QApplication([])
 
@@ -190,3 +190,141 @@ class DocumentTests(unittest.TestCase):
             self.assertIn('Final Assessment', page)
             self.assertIn(f'Page {i} of {len(pages)}', page)
         for i in range(18): self.assertEqual(text.count(f'UniqueQuestion{i:02d}'), 1)
+
+    def test_section_layout_bold_markers_and_footer_separator(self):
+        exam = {
+            'school': 'Model School',
+            'test': 'Midterm',
+            'subject': 'English',
+            'class': 'Grade 5',
+            'sections': [{
+                'name': 'Section A',
+                'desc': 'Attempt any four questions.',
+                'attempt_count': 4,
+                'marks_per_q': 3,
+                'questions': [
+                    {'type': 'MCQ', 'text': 'Choose the noun.', 'options': ['Apple', 'Run']},
+                ],
+            }],
+        }
+        doc = make_document(exam)
+        doc.setTextWidth(680)
+        layout = doc.documentLayout()
+
+        # Section instructions and marks breakdown sit side-by-side on the same row.
+        desc_rect = layout.blockBoundingRect(doc.find('Attempt any four questions.').block())
+        marks_rect = layout.blockBoundingRect(doc.find('4 × 3 = 12 marks').block())
+        self.assertLess(abs(desc_rect.top() - marks_rect.top()), 4)
+        self.assertLess(desc_rect.left(), marks_rect.left())
+
+        # Question number is bold and preserves its pagination anchor.
+        q_block = doc.find('Choose the noun.').block()
+        q_frags = []
+        it = q_block.begin()
+        while not it.atEnd():
+            q_frags.append(it.fragment())
+            it += 1
+        anchor_frags = [f for f in q_frags if 'question-0-1' in f.charFormat().anchorNames()]
+        self.assertTrue(anchor_frags)
+        self.assertGreaterEqual(anchor_frags[0].charFormat().fontWeight(), QFont.Weight.Bold)
+
+        # Choice label 'A.' is bold while option text stays regular weight.
+        opt_cursor = doc.find('A. Apple')
+        self.assertFalse(opt_cursor.isNull())
+        opt_block = opt_cursor.block()
+        opt_frags = []
+        it = opt_block.begin()
+        while not it.atEnd():
+            opt_frags.append(it.fragment())
+            it += 1
+        self.assertEqual(opt_frags[0].text(), 'A.')
+        self.assertGreaterEqual(opt_frags[0].charFormat().fontWeight(), QFont.Weight.Bold)
+
+        # Running footer uses 'subject - class' instead of 'subject • class'.
+        footer_text = running_document(exam, 'footer').toPlainText()
+        self.assertIn('English - Grade 5', footer_text)
+        self.assertNotIn('English • Grade 5', footer_text)
+
+        if shutil.which('pdftotext'):
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / 'footer.pdf'
+                export_pdf(exam, path)
+                pdf_text = subprocess.check_output(['pdftotext', '-layout', str(path), '-'], text=True)
+            self.assertIn('English - Grade 5', pdf_text)
+
+    def test_words_sentences_lines_and_compact_columns(self):
+        words = ['honest', 'brave', 'garden', 'school', 'friend', 'kind']
+        exam = {'sections': [{'name': 'Words', 'questions': [
+            {
+                'type': 'Words / Sentences',
+                'text': 'Make sentences:',
+                'words': words[:2],
+                'words_layout': 'word_lines',
+                'words_numbered': True,
+                'words_line_style': 'Four-line English',
+                'words_lines_per_word': 2,
+            },
+            {
+                'type': 'Words / Sentences',
+                'text': 'Use these words:',
+                'words': words,
+                'words_layout': 'columns',
+                'words_numbered': True,
+                'words_columns': 4,
+            },
+        ]}]}
+        with_answers = make_document(exam, answers=True)
+        with_answers.setTextWidth(680)
+        without_answers = make_document(exam, answers=False)
+
+        # Four-line English guides appear for word_lines when answers=True, not when answers=False.
+        self.assertIn('height="', with_answers.toHtml())
+        self.assertGreaterEqual(with_answers.toHtml().count('<img src="image'), 4)
+        self.assertNotIn('<img src="image', without_answers.toHtml())
+        for w in words:
+            self.assertIn(w, without_answers.toPlainText())
+
+        # Compact 4-column grid places the first 4 words on the same horizontal row.
+        layout = with_answers.documentLayout()
+        # Find second question's words starting at '3. garden' and '4. school'
+        c3 = with_answers.find('3. garden')
+        c4 = with_answers.find('4. school')
+        c5 = with_answers.find('5. friend')
+        self.assertFalse(c3.isNull())
+        self.assertFalse(c4.isNull())
+        self.assertFalse(c5.isNull())
+        r3 = layout.blockBoundingRect(c3.block())
+        r4 = layout.blockBoundingRect(c4.block())
+        r5 = layout.blockBoundingRect(c5.block())
+        self.assertLess(abs(r3.top() - r4.top()), 2)
+        self.assertLess(r3.left(), r4.left())
+        self.assertGreater(r5.top(), r3.bottom())
+
+    def test_comprehension_passage_and_subquestions(self):
+        exam = {'sections': [{'name': 'Reading', 'questions': [{
+            'type': 'Comprehension passage',
+            'text': 'Read carefully:',
+            'passage': 'The library was quiet and bright.',
+            'passage_html': '<p>The library was <b>quiet</b> and <u>bright</u>.</p>',
+            'subquestions': [
+                {'text': 'How was the library?', 'text_html': '<p>How was the <i>library</i>?</p>', 'options': [], 'answer_style': 'Lines', 'answer_lines': 2},
+                {'text': 'Pick the setting:', 'options': ['Library', 'Park', 'Market'], 'answer_style': 'None', 'answer_lines': 1},
+            ],
+        }]}]}
+        with_answers = make_document(exam, answers=True)
+        without_answers = make_document(exam, answers=False)
+
+        plain = with_answers.toPlainText()
+        for expected in ('The library was quiet and bright.', '(a) How was the library?', '(b) Pick the setting:', 'A. Library', 'B. Park', 'C. Market'):
+            self.assertIn(expected, plain)
+
+        # Rich formatting inside passage and sub-question is preserved.
+        self.assertGreaterEqual(with_answers.find('quiet').charFormat().fontWeight(), QFont.Weight.Bold)
+        self.assertTrue(with_answers.find('bright').charFormat().fontUnderline())
+        self.assertTrue(with_answers.find('library', with_answers.find('(a)')).charFormat().fontItalic())
+
+        # Sub-question answer lines appear in answers mode and disappear in questions-only mode.
+        self.assertGreaterEqual(with_answers.toHtml().count('<img src="image'), 2)
+        self.assertNotIn('<img src="image', without_answers.toHtml())
+        self.assertIn('The library was quiet and bright.', without_answers.toPlainText())
+
