@@ -130,7 +130,7 @@ Priority: optional
 Architecture: amd64
 Installed-Size: ${INSTALLED_SIZE}
 Maintainer: Paperify Maintainers <noreply@github.com>
-Homepage: https://github.com/Rixx457/Paperify
+Homepage: https://github.com/ryx9/Paperify
 Depends: libgl1, libegl1, libxcb-cursor0 | libxcb1, libxkbcommon-x11-0, libnss3, libnspr4, libdbus-1-3, libfontconfig1, libfreetype6, libglib2.0-0t64 | libglib2.0-0, libasound2t64 | libasound2
 Description: Offline desktop test and worksheet builder
  Paperify creates printable A4 examination papers and worksheets offline with
@@ -182,7 +182,7 @@ Version:        ${VERSION}
 Release:        1
 Summary:        Offline desktop test and worksheet builder
 License:        MIT
-URL:            https://github.com/Rixx457/Paperify
+URL:            https://github.com/ryx9/Paperify
 AutoReqProv:    no
 
 %description

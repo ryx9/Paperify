@@ -8,7 +8,7 @@
 
 #define AppName "Paperify"
 #define AppPublisher "Paperify"
-#define AppURL "https://github.com/Rixx457/Paperify"
+#define AppURL "https://github.com/ryx9/Paperify"
 #define AppExeName "Paperify.exe"
 
 [Setup]
