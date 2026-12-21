@@ -52,18 +52,25 @@ class DocumentTests(unittest.TestCase):
             self.assertTrue(path.read_bytes().startswith(b'%PDF'))
 
     def test_school_logo_is_bounded_and_included_in_pdf(self):
+        from PySide6.QtCore import Qt
+        from paperify.document import bundled_school_logo, register_brand_font
         image = QImage(1000, 100, QImage.Format.Format_RGB32); image.fill(QColor('red'))
         buf = QBuffer(); buf.open(QIODevice.OpenModeFlag.WriteOnly); image.save(buf, 'PNG')
         exam = {'school': 'اردو اسکول', 'school_logo': base64.b64encode(bytes(buf.data())).decode(), 'sections': []}
         doc = make_document(exam)
         self.assertIn('school-logo', doc.toHtml())
-        self.assertIn('width="90" height="9"', doc.toHtml())
-        self.assertIn('اردو اسکول', doc.toPlainText())
+        # Fixed branding always embeds the official bundled Dar-e-Arqam logo (321x385 -> 50x60)
+        bundled = bundled_school_logo()
+        expected_size = bundled.size(); expected_size.scale(90, 60, Qt.AspectRatioMode.KeepAspectRatio)
+        self.assertIn(f'width="{expected_size.width()}" height="{expected_size.height()}"', doc.toHtml())
+        self.assertIn('DAR-E-ARQAM', doc.toPlainText())
+        self.assertNotIn('اردو اسکول', doc.toPlainText())
+        self.assertTrue(bool(register_brand_font()))
         # The formal masthead keeps logo and school identity together above
         # the examination-record panel.
         masthead = doc.toHtml()[:doc.toHtml().find('TEST TITLE')]
         self.assertIn('school-logo', masthead)
-        self.assertIn('اردو اسکول', masthead)
+        self.assertIn('DAR-E-ARQAM', masthead)
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'school.pdf'; export_pdf(exam, path)
             self.assertTrue(path.read_bytes().startswith(b'%PDF'))
@@ -119,7 +126,7 @@ class DocumentTests(unittest.TestCase):
             'equation_image': image_to_base64(image),
         }]}]}
         doc = make_document(exam)
-        self.assertIn('src="equation0"', doc.toHtml())
+        self.assertIn('src="equation', doc.toHtml())
 
     def test_mathlive_compact_fraction_has_a_safe_offline_render(self):
         from paperify.equations import normalise_mathlive_latex, render_equation
@@ -186,7 +193,8 @@ class DocumentTests(unittest.TestCase):
         pages = [page for page in text.split('\f') if page.strip()]
         self.assertGreater(len(pages), 1)
         for i, page in enumerate(pages, 1):
-            self.assertIn('Example Academy', page)
+            self.assertIn('DAR-E-ARQAM', page)
+            self.assertNotIn('Example Academy', page)
             self.assertIn('Final Assessment', page)
             self.assertIn(f'Page {i} of {len(pages)}', page)
         for i in range(18): self.assertEqual(text.count(f'UniqueQuestion{i:02d}'), 1)
@@ -472,4 +480,68 @@ class DocumentTests(unittest.TestCase):
             self.assertIn('10 marks', pages[-1])
             self.assertIn('= 10 marks', pages[-1])
 
+    def test_locked_branding_forces_dar_e_arqam_masthead_and_ignores_custom_logo(self):
+        from unittest.mock import patch
+        from paperify.document import FIXED_SCHOOL_NAME, body_edit_matches_outline, running_document
 
+        logo = QImage(160, 160, QImage.Format_ARGB32)
+        logo.fill(QColor('#123456'))
+        buf = QBuffer(); buf.open(QIODevice.OpenModeFlag.WriteOnly); logo.save(buf, 'PNG')
+        custom_logo = base64.b64encode(bytes(buf.data())).decode('ascii')
+
+        exam = {
+            'school': 'Some Other School',
+            'school_logo': custom_logo,
+            'test': 'Term Exam',
+            'class': 'Grade 6',
+            'subject': 'Science',
+            'paper_edits': {
+                'header': '<p>Tampered Custom Header</p>',
+                'with_answers': '<p><a name="question-0-1"></a>Stripped brand body</p>',
+            },
+            'sections': [{'name': 'Section A', 'questions': [{'type': 'Short/Long Question', 'text': 'Define gravity.'}]}],
+        }
+
+        with patch.dict(os.environ, {'PAPERIFY_LOCK_BRANDING': '1'}):
+            self.assertFalse(body_edit_matches_outline(exam, exam['paper_edits']['with_answers']))
+            doc = make_document(exam)
+            plain = doc.toPlainText()
+            self.assertIn('DAR-E-ARQAM', plain)
+            self.assertNotIn('Some Other School', plain)
+            self.assertNotIn('Stripped brand body', plain)
+            self.assertIn('Define gravity.', plain)
+            # Custom school logo must be ignored when branding is locked
+            self.assertNotIn(custom_logo[:32], doc.toHtml())
+
+            header_doc = running_document(exam, 'header')
+            header_text = header_doc.toPlainText()
+            self.assertIn(FIXED_SCHOOL_NAME, header_text)
+            self.assertNotIn('Tampered Custom Header', header_text)
+
+            with tempfile.TemporaryDirectory() as tmp:
+                pdf_path = Path(tmp) / 'locked.pdf'
+                export_pdf(exam, pdf_path)
+                self.assertTrue(pdf_path.read_bytes().startswith(b'%PDF'))
+
+    def test_pure_qt_equation_fallback_renders_without_matplotlib(self):
+        import builtins
+        from unittest.mock import patch
+        from paperify.equations import pretty_latex_text, render_equation
+
+        pretty = pretty_latex_text(r'\frac{x^2 + 1}{2} \le \sqrt{\pi}')
+        self.assertIn('x²', pretty)
+        self.assertIn('≤', pretty)
+        self.assertIn('√', pretty)
+        self.assertIn('π', pretty)
+
+        real_import = builtins.__import__
+        def block_matplotlib(name, *args, **kwargs):
+            if name == 'matplotlib' or name.startswith('matplotlib.'):
+                raise ImportError('matplotlib unavailable on Android')
+            return real_import(name, *args, **kwargs)
+
+        with patch.object(builtins, '__import__', side_effect=block_matplotlib):
+            img = render_equation(r'\frac{5}{3} + \sqrt{9}')
+        self.assertFalse(img.isNull())
+        self.assertGreater(img.width(), 20)
+        self.assertGreater(img.height(), 10)

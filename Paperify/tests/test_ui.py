@@ -108,7 +108,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn('Original', editor.toPlainText())
         w.with_answers.setChecked(True)
         self.assertIn('Revised', editor.toPlainText())
-        w.paper_part.setCurrentIndex(2)
+        w.paper_part.setCurrentIndex(w.paper_part.findData('footer'))
         editor.selectAll()
         editor.insertPlainText('Sheet {page} of {pages}')
         w.persist()
@@ -181,15 +181,22 @@ class WorkflowTests(unittest.TestCase):
         w.save_question()
         self.assertEqual(w.exam['sections'][0]['questions'][0]['text'], 'Revised')
 
-    def test_new_papers_use_branding_without_changing_old_papers(self):
+    def test_new_papers_enforce_fixed_school_branding(self):
+        from paperify.document import FIXED_SCHOOL_NAME
         w = self.window
+        self.assertIsNone(w.branding_button)
+        self.assertTrue(w.fields['school'].isReadOnly())
+        self.assertFalse(w.fields['school'].isEnabled())
         self.library.save_branding({'school': 'First school', 'school_logo': 'old-logo'})
         w.new_exam(); first_id = w.exam_id
-        self.assertEqual(w.fields['school'].text(), 'First school')
+        self.assertEqual(w.fields['school'].text(), FIXED_SCHOOL_NAME)
+        self.assertEqual(w.exam['school'], FIXED_SCHOOL_NAME)
+        self.assertEqual(w.exam.get('school_logo', ''), '')
         self.library.save_branding({'school': 'Second school', 'school_logo': 'new-logo'})
         w.new_exam()
-        self.assertEqual(w.exam['school_logo'], 'new-logo')
-        self.assertEqual(self.library.load(first_id)['school_logo'], 'old-logo')
+        self.assertEqual(w.exam['school'], FIXED_SCHOOL_NAME)
+        self.assertEqual(w.exam.get('school_logo', ''), '')
+        self.assertEqual(self.library.load(first_id)['school'], FIXED_SCHOOL_NAME)
 
     def test_save_open_recent_and_restore_editable_paper(self):
         w = self.window
@@ -598,5 +605,71 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(math_sec['sections'][0]['name'], 'Part 1 — Motion')
         self.assertEqual(math_sec['sections'][0]['questions'][0]['text'], 'State Newton’s first law of motion.')
 
+    def test_android_mode_locks_branding_and_uses_mobile_tabs(self):
+        from paperify.document import FIXED_SCHOOL_NAME
+        from paperify.equations import EquationDialog
 
+        # Pre-seed custom branding in library to prove Android mode ignores it
+        self.library.save_branding({'school': 'Custom School', 'school_logo': 'ZmFrZQ=='})
 
+        with patch.dict(os.environ, {'PAPERIFY_ANDROID': '1'}):
+            mobile_lib = Library(Path(self.tmp.name) / 'mobile.sqlite3')
+            mobile_lib.save_branding({'school': 'Custom School', 'school_logo': 'ZmFrZQ=='})
+            with patch.object(main, 'Library', return_value=mobile_lib):
+                mw = main.App()
+            try:
+                # 4-tab mobile layout: 0=Details, 1=Question, 2=Paper, 3=Outline
+                self.assertEqual(mw.tabs.count(), 4)
+                self.assertIsNotNone(mw.navigation.button(3))
+                mw.navigation.button(3).click()
+                self.assertEqual(mw.tabs.currentIndex(), 3)
+                mw.navigation.button(0).click()
+                self.assertEqual(mw.tabs.currentIndex(), 0)
+
+                # Branding is strictly fixed and unalterable
+                self.assertIsNone(mw.branding_button)
+                self.assertTrue(mw.fields['school'].isReadOnly())
+                self.assertFalse(mw.fields['school'].isEnabled())
+                self.assertEqual(mw.fields['school'].text(), FIXED_SCHOOL_NAME)
+                self.assertEqual(mw.exam['school'], FIXED_SCHOOL_NAME)
+                self.assertEqual(mw.exam.get('school_logo', ''), '')
+
+                # Running header option is hidden when branding is locked
+                parts = [mw.paper_part.itemData(i) for i in range(mw.paper_part.count())]
+                self.assertEqual(parts, ['body', 'footer'])
+
+                # edit_branding() must never open dialog
+                with patch.object(main.SchoolBrandingDialog, 'exec') as mock_exec:
+                    mw.edit_branding()
+                    mock_exec.assert_not_called()
+
+                # Importing an exam with another school name still enforces DAR-E-ARQAM SCHOOLS
+                csv_path = Path(self.tmp.name) / 'other_school.csv'
+                csv_path.write_text(
+                    'META,Unauthorized Academy,Quiz 1,Grade 5,Math,30m,10\n'
+                    'SEC,Part A,Solve all,5,2\n'
+                    'Q,Short/Long Question,What is 2+2?\n',
+                    encoding='utf-8',
+                )
+                with patch.object(main.QFileDialog, 'getOpenFileName', return_value=(str(csv_path), 'CSV files (*.csv)')):
+                    mw.import_old()
+                self.assertEqual(mw.exam['school'], FIXED_SCHOOL_NAME)
+                self.assertEqual(mw.fields['school'].text(), FIXED_SCHOOL_NAME)
+                self.assertEqual(mw.exam['test'], 'Quiz 1')
+
+                # Paper editor preview displays DAR-E-ARQAM branding
+                mw.tabs.setCurrentIndex(2)
+                self.assertIn('DAR-E-ARQAM', mw.preview.toPlainText())
+                self.assertNotIn('Unauthorized Academy', mw.preview.toPlainText())
+
+                # EquationDialog works cleanly on Android without QWebEngineView
+                with patch('paperify.equations.QWebEngineView', None):
+                    dlg = EquationDialog(mw, r'\frac{3}{4}')
+                    try:
+                        dlg.save()
+                        self.assertEqual(dlg.latex, r'\frac{3}{4}')
+                        self.assertFalse(dlg.rendered_image.isNull())
+                    finally:
+                        dlg.close()
+            finally:
+                mw.close()

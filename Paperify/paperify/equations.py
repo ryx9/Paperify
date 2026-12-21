@@ -1,11 +1,41 @@
-"""MathLive-backed equation editing and offline rendering."""
+"""MathLive-backed equation editing (desktop) and pure-Qt fallback (Android)."""
+import base64
 from functools import lru_cache
+import importlib
 from pathlib import Path
+import re
 
 from PySide6.QtCore import QBuffer, QIODevice, QRect, QTimer, Qt, QUrl
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QImage, QPainter
-from PySide6.QtWidgets import QDialog, QDialogButtonBox, QLabel, QVBoxLayout
-from PySide6.QtWebEngineWidgets import QWebEngineView
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QImage, QPainter, QPixmap
+from PySide6.QtWidgets import (
+    QDialog, QDialogButtonBox, QGridLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout,
+)
+
+
+def _load_web_engine_view():
+    """Dynamically import QWebEngineView so desktop uses MathLive without breaking Android packaging."""
+    try:
+        module = importlib.import_module('PySide6.' + 'QtWebEngineWidgets')
+        return getattr(module, 'QWebEngineView', None)
+    except Exception:
+        return None
+
+
+QWebEngineView = _load_web_engine_view()
+
+_SUPERSCRIPTS = str.maketrans('0123456789+-=()nijkxyz', '⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ⁿⁱʲᵏˣʸᶻ')
+_SUBSCRIPTS = str.maketrans('0123456789+-=()aehijklmnoprstuvx', '₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎ₐₑₕᵢⱼₖₗₘₙₒₚᵣₛₜᵤᵥₓ')
+_LATEX_SYMBOLS = (
+    ('\\times', '×'), ('\\cdot', '·'), ('\\div', '÷'), ('\\pm', '±'), ('\\mp', '∓'),
+    ('\\leq', '≤'), ('\\le', '≤'), ('\\geq', '≥'), ('\\ge', '≥'), ('\\neq', '≠'),
+    ('\\ne', '≠'), ('\\approx', '≈'), ('\\equiv', '≡'), ('\\infty', '∞'),
+    ('\\alpha', 'α'), ('\\beta', 'β'), ('\\gamma', 'γ'), ('\\delta', 'δ'),
+    ('\\theta', 'θ'), ('\\pi', 'π'), ('\\sigma', 'σ'), ('\\omega', 'ω'),
+    ('\\Delta', 'Δ'), ('\\Sigma', 'Σ'), ('\\Omega', 'Ω'), ('\\sum', '∑'),
+    ('\\prod', '∏'), ('\\int', '∫'), ('\\angle', '∠'), ('\\degree', '°'),
+    ('^\\circ', '°'), ('\\rightarrow', '→'), ('\\leftarrow', '←'), ('\\Rightarrow', '⇒'),
+    ('\\left', ''), ('\\right', ''), ('\\,', ' '), ('\\;', ' '), ('\\!', ''),
+)
 
 
 def _latex_atom(source, start):
@@ -52,31 +82,65 @@ def normalise_mathlive_latex(source):
     return ''.join(result)
 
 
+def pretty_latex_text(source):
+    """Convert common LaTeX expressions into clean Unicode math for pure-Qt rendering."""
+    text = normalise_mathlive_latex(source or '').strip()
+    if not text:
+        return 'Equation'
+    # Convert \frac{a}{b} -> (a)/(b) or a/b
+    while '\\frac' in text:
+        idx = text.find('\\frac')
+        num, after_num = _latex_atom(text, idx + 5)
+        den, after_den = _latex_atom(text, after_num)
+        if not num or not den:
+            break
+        n_disp = f'({num})' if any(c in num for c in ' +-') else num
+        d_disp = f'({den})' if any(c in den for c in ' +-') else den
+        text = text[:idx] + f'{n_disp}/{d_disp}' + text[after_den:]
+    # Convert \sqrt{x} -> √(x) or √x
+    while '\\sqrt' in text:
+        idx = text.find('\\sqrt')
+        arg, after = _latex_atom(text, idx + 5)
+        if not arg:
+            break
+        disp = f'({arg})' if len(arg) > 1 else arg
+        text = text[:idx] + f'√{disp}' + text[after:]
+    for token, repl in _LATEX_SYMBOLS:
+        text = text.replace(token, repl)
+    # Superscripts and subscripts
+    text = re.sub(r'\^\{([^{}]+)\}', lambda m: m.group(1).translate(_SUPERSCRIPTS), text)
+    text = re.sub(r'\^([0-9a-zA-Z+-])', lambda m: m.group(1).translate(_SUPERSCRIPTS), text)
+    text = re.sub(r'_\{([^{}]+)\}', lambda m: m.group(1).translate(_SUBSCRIPTS), text)
+    text = re.sub(r'_([0-9a-zA-Z+-])', lambda m: m.group(1).translate(_SUBSCRIPTS), text)
+    return text.replace('{', '').replace('}', '').strip() or 'Equation'
+
+
 def _plain_equation_image(source):
-    """Last-resort visible rendering—never discard a teacher's equation."""
-    font = QFont('DejaVu Sans', 15)
+    """Pure-Qt readable math renderer (used on Android and as desktop fallback)."""
+    font = QFont('DejaVu Sans', 16)
+    font.setItalic(False)
     metrics = QFontMetrics(font)
-    text = source.strip() or 'Equation'
-    width = min(1600, max(80, metrics.horizontalAdvance(text) + 20))
-    image = QImage(width, max(36, metrics.height() + 16), QImage.Format.Format_ARGB32)
+    text = pretty_latex_text(source)
+    width = min(1600, max(80, metrics.horizontalAdvance(text) + 24))
+    image = QImage(width, max(40, metrics.height() + 16), QImage.Format.Format_ARGB32)
     image.fill(Qt.GlobalColor.transparent)
     painter = QPainter(image)
     painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
     painter.setFont(font); painter.setPen(QColor('#17222c'))
-    painter.drawText(10, 8 + metrics.ascent(), text)
+    painter.drawText(12, 8 + metrics.ascent(), text)
     painter.end()
     return image
 
 
 @lru_cache(maxsize=64)
 def render_equation(source):
-    from matplotlib.font_manager import FontProperties
-    from matplotlib.mathtext import MathTextParser
-    import numpy as np
-
     if not source.strip() or "$" in source or len(source) > 512:
         raise ValueError("Enter a formula without dollar signs, up to 512 characters.")
     try:
+        from matplotlib.font_manager import FontProperties
+        from matplotlib.mathtext import MathTextParser
+        import numpy as np
+
         safe_source = normalise_mathlive_latex(source)
         raster = MathTextParser("agg").parse(f"${safe_source}$", dpi=288, prop=FontProperties(size=14))
         alpha = np.asarray(raster.image)
@@ -85,44 +149,97 @@ def render_equation(source):
         rgba[:, :, 3] = alpha
         return QImage(rgba.data, width, height, width * 4, QImage.Format.Format_RGBA8888).copy()
     except Exception:
-        # MathLive supports substantially more LaTeX than Matplotlib. If a
-        # screenshot cannot be captured, preserve the source visibly instead
-        # of crashing after the user presses Save.
+        # On Android (no matplotlib) or for LaTeX beyond Matplotlib's parser,
+        # render cleanly via Qt's Unicode math formatter.
         return _plain_equation_image(source)
 
 
 class EquationDialog(QDialog):
-    """Host the MathLive visual equation editor from bundled local assets."""
+    """Host MathLive on desktop or a touch-friendly visual formula pad on Android."""
 
     def __init__(self, parent, source):
         super().__init__(parent)
         self.latex = source
         self.rendered_image = QImage()
         self.setWindowTitle("Maths equation")
-        self.resize(720, 370)
 
         layout = QVBoxLayout(self)
-        hint = QLabel("Use the visual editor or type LaTeX. MathLive opens its maths keyboard when the formula receives focus.")
-        hint.setWordWrap(True)
-        layout.addWidget(hint)
-
-        self.editor = QWebEngineView()
         html = Path(__file__).resolve().parent / "assets" / "mathlive" / "editor.html"
-        self.editor.setUrl(QUrl.fromLocalFile(str(html)))
-        self.editor.loadFinished.connect(self._set_initial_value)
-        layout.addWidget(self.editor, 1)
+        self._use_webengine = QWebEngineView is not None and html.is_file()
+
+        if self._use_webengine:
+            self.resize(720, 370)
+            hint = QLabel("Use the visual editor or type LaTeX. MathLive opens its maths keyboard when the formula receives focus.")
+            hint.setWordWrap(True)
+            layout.addWidget(hint)
+
+            self.editor = QWebEngineView()
+            self.editor.setUrl(QUrl.fromLocalFile(str(html)))
+            self.editor.loadFinished.connect(self._set_initial_value)
+            layout.addWidget(self.editor, 1)
+        else:
+            self.resize(520, 340)
+            hint = QLabel("Type a formula or tap the math buttons below (supports fractions, roots, powers, and symbols):")
+            hint.setWordWrap(True)
+            layout.addWidget(hint)
+
+            self.formula_input = QLineEdit(self.latex)
+            self.formula_input.setPlaceholderText(r'e.g. \frac{x^2 + 1}{\sqrt{9}} = 3')
+            self.formula_input.textChanged.connect(self._update_fallback_preview)
+            layout.addWidget(self.formula_input)
+
+            keypad = QGridLayout()
+            buttons = [
+                ('a/b', r'\frac{a}{b}'), ('x²', r'^{2}'), ('xₙ', r'_{1}'), ('√x', r'\sqrt{}'),
+                ('±', r'\pm '), ('×', r'\times '), ('÷', r'\div '), ('π', r'\pi '),
+                ('≤', r'\leq '), ('≥', r'\geq '), ('≠', r'\neq '), ('°', r'^\circ'),
+            ]
+            for idx, (label, snippet) in enumerate(buttons):
+                btn = QPushButton(label)
+                btn.clicked.connect(lambda _=False, s=snippet: self.formula_input.insert(s))
+                keypad.addWidget(btn, idx // 4, idx % 4)
+            layout.addLayout(keypad)
+
+            self.preview_label = QLabel()
+            self.preview_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.preview_label.setMinimumHeight(56)
+            self.preview_label.setStyleSheet('background:#f8fafc; border:1px solid #cbd6e0; border-radius:6px; padding:6px;')
+            layout.addWidget(self.preview_label)
+            self._update_fallback_preview()
 
         self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
         self.buttons.accepted.connect(self.save)
         self.buttons.rejected.connect(self.reject)
         layout.addWidget(self.buttons)
 
+    def _update_fallback_preview(self):
+        text = self.formula_input.text().strip()
+        if not text:
+            self.preview_label.setPixmap(QPixmap())
+            self.preview_label.setText('Preview appears here')
+            return
+        try:
+            img = render_equation(text)
+            self.preview_label.setPixmap(QPixmap.fromImage(img))
+        except ValueError as exc:
+            self.preview_label.setPixmap(QPixmap())
+            self.preview_label.setText(str(exc))
+
     def _set_initial_value(self, loaded):
-        if loaded:
+        if loaded and self._use_webengine:
             escaped = self.latex.replace("\\", "\\\\").replace("'", "\\'").replace("\n", "")
             self.editor.page().runJavaScript(f"window.paperifySetValue('{escaped}')")
 
     def save(self):
+        if not self._use_webengine:
+            value = self.formula_input.text().strip()
+            if not value or '$' in value or len(value) > 512:
+                self.preview_label.setText('Enter a valid formula without $ (up to 512 chars).')
+                return
+            self.latex = value
+            self.rendered_image = render_equation(value)
+            super().accept()
+            return
         self.editor.page().runJavaScript("window.paperifyGetValue()", self._save_value)
 
     def _save_value(self, value):
@@ -165,5 +282,4 @@ def image_to_base64(image):
     buffer = QBuffer()
     buffer.open(QIODevice.OpenModeFlag.WriteOnly)
     image.save(buffer, 'PNG')
-    import base64
     return base64.b64encode(bytes(buffer.data())).decode('ascii')

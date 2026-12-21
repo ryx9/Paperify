@@ -2,11 +2,45 @@
 import base64
 import html
 import math
+import os
 import re
+import sys
 from pathlib import Path
 from functools import lru_cache
-from PySide6.QtCore import Qt, QRectF, QBuffer, QIODevice, QSizeF, QUrl, QMarginsF
+from PySide6.QtCore import Qt, QRectF, QBuffer, QIODevice, QSizeF, QUrl, QMarginsF, QFile
 from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPen, QTextDocument, QPageSize, QPageLayout, QPdfWriter, QFontDatabase, QTextFormat, QTextCursor, QAbstractTextDocumentLayout, QFontMetricsF, QFontMetrics
+
+FIXED_SCHOOL_NAME = 'DAR-E-ARQAM SCHOOLS'
+
+
+def is_android():
+    """Return True when running on Android (or simulated mobile mode for tests)."""
+    return (
+        sys.platform == 'android'
+        or 'ANDROID_ARGUMENT' in os.environ
+        or 'ANDROID_PRIVATE' in os.environ
+        or os.environ.get('PAPERIFY_ANDROID') == '1'
+    )
+
+
+def is_branding_locked():
+    """School branding (DAR-E-ARQAM SCHOOLS + logo + Revue font) is fixed and unalterable."""
+    return True
+
+
+def read_file_bytes(path):
+    """Read local file or Android SAF content:// URI bytes."""
+    text = str(path)
+    if text.startswith('content://'):
+        handle = QFile(text)
+        if not handle.open(QIODevice.OpenModeFlag.ReadOnly):
+            raise OSError(f'Could not open file: {text}')
+        try:
+            return bytes(handle.readAll())
+        finally:
+            handle.close()
+    return Path(path).read_bytes()
+
 
 
 def esc(value):
@@ -54,18 +88,27 @@ def register_urdu_font():
 
 @lru_cache(maxsize=1)
 def register_brand_font():
-    """Use the school's licensed Revue file when it is supplied locally.
-
-    Revue is not bundled because its licence is school-specific. Dropping the
-    licensed `Revue.ttf` in assets/fonts makes it available to both preview
-    and PDF export; the generic family request below remains a safe fallback.
-    """
+    """Register bundled Revue.ttf for the fixed Dar-e-Arqam masthead wordmark."""
     path = Path(__file__).resolve().parent / 'assets' / 'fonts' / 'Revue.ttf'
-    if not path.exists():
-        return 'Revue'
+    if not path.is_file():
+        raise RuntimeError(f'Missing bundled brand font: {path}')
     font_id = QFontDatabase.addApplicationFont(str(path))
     families = QFontDatabase.applicationFontFamilies(font_id) if font_id >= 0 else []
-    return families[0] if families else 'Revue'
+    if not families:
+        raise RuntimeError('Could not load bundled Revue.ttf')
+    return families[0]
+
+
+@lru_cache(maxsize=1)
+def bundled_school_logo():
+    """Load the bundled official Dar-e-Arqam school logo."""
+    path = Path(__file__).resolve().parent / 'assets' / 'branding' / 'school_logo.png'
+    if not path.is_file():
+        raise RuntimeError(f'Missing bundled school logo: {path}')
+    image = QImage(str(path))
+    if image.isNull():
+        raise RuntimeError(f'Could not load bundled school logo: {path}')
+    return image
 
 
 IMAGE_PLACEMENT_HEIGHT = 350
@@ -275,6 +318,8 @@ def body_edit_matches_outline(exam, markup):
     """Guard against stale rich-body snapshots hiding generated questions."""
     if not isinstance(markup, str):
         return False
+    if is_branding_locked() and 'DAR-E-ARQAM' not in markup:
+        return False
     for path, section in iter_sections(exam.get('sections', [])):
         for question_index, _question in enumerate(section.get('questions', []), 1):
             anchor = f'question-{section_anchor_id(path, question_index)}'
@@ -431,12 +476,14 @@ def running_document(exam, part):
     doc = QTextDocument()
     doc.setDocumentMargin(0)
     doc.setDefaultFont(QFont(register_urdu_font(), 9))
+    locked = is_branding_locked()
     saved = exam.get('paper_edits', {}).get(part)
-    if saved is not None:
+    if saved is not None and not (locked and part == 'header'):
         doc.setHtml(saved)
         return doc
     if part == 'header':
-        left, right = exam.get('school') or 'Question paper', exam.get('test', '')
+        left = FIXED_SCHOOL_NAME if locked else (exam.get('school') or 'Question paper')
+        right = exam.get('test', '')
     else:
         left = ' - '.join(str(exam.get(k) or '').strip() for k in ('subject', 'class') if str(exam.get(k) or '').strip())
         right = 'Page {page} of {pages}'
@@ -473,18 +520,23 @@ def make_document(exam, answers=True, content_width=680, portable=False):
     # The first-page masthead is deliberately part of the body document: it
     # remains editable in the paper editor, survives saved layouts, and is
     # rendered identically in the preview and PDF.
+    locked = is_branding_locked()
     logo_html = ''
-    logo_data = exam.get('school_logo', '')
-    if logo_data:
-        try:
-            logo = QImage.fromData(base64.b64decode(logo_data, validate=True))
-            if not logo.isNull():
-                size = logo.size(); size.scale(90, 60, Qt.AspectRatioMode.KeepAspectRatio)
-                resources.append(('school-logo', logo))
-                logo_html = f'<img src="school-logo" width="{size.width()}" height="{size.height()}">'
-        except (ValueError, TypeError):
-            pass
-    school = ' '.join(str(exam.get('school') or '').split())
+    logo = QImage()
+    if locked:
+        logo = bundled_school_logo()
+    else:
+        logo_data = exam.get('school_logo', '')
+        if logo_data:
+            try:
+                logo = QImage.fromData(base64.b64decode(logo_data, validate=True))
+            except (ValueError, TypeError):
+                logo = QImage()
+    if not logo.isNull():
+        size = logo.size(); size.scale(90, 60, Qt.AspectRatioMode.KeepAspectRatio)
+        resources.append(('school-logo', logo))
+        logo_html = f'<img src="school-logo" width="{size.width()}" height="{size.height()}">'
+    school = FIXED_SCHOOL_NAME if locked else ' '.join(str(exam.get('school') or '').split())
     title = exam.get('test', '')
     # Keep the brand wordmark and a campus name distinct. A saved school name
     # such as "DAR-E-ARQAM SCHOOLS" must not repeat the masthead wordmark.
@@ -752,7 +804,15 @@ def keep_questions_together(doc, page_height):
 
 def export_pdf(exam, path, answers=True):
     """Render A4 pages with reserved running headers and numbered footers."""
-    writer = QPdfWriter(str(path))
+    target = str(path)
+    qfile = None
+    if target.startswith('content://'):
+        qfile = QFile(target)
+        if not qfile.open(QIODevice.OpenModeFlag.WriteOnly):
+            raise OSError(f'Could not create PDF: {target}')
+        writer = QPdfWriter(qfile)
+    else:
+        writer = QPdfWriter(target)
     writer.setResolution(96)
     writer.setPageSize(QPageSize(QPageSize.PageSizeId.A4))
     writer.setPageMargins(QMarginsF(15, 15, 15, 15), QPageLayout.Unit.Millimeter)
@@ -765,17 +825,21 @@ def export_pdf(exam, path, answers=True):
     page_count = max(1, doc.pageCount())
     painter = QPainter()
     if not painter.begin(writer):
+        if qfile is not None:
+            qfile.close()
         raise OSError(f'Could not create PDF: {path}')
     try:
+        locked = is_branding_locked()
         label_font = QFont(register_urdu_font(), 9)
         metrics = QFontMetrics(label_font)
-        school = ' '.join(str(exam.get('school') or 'Question paper').split())
+        school_raw = FIXED_SCHOOL_NAME if locked else (exam.get('school') or 'Question paper')
+        school = ' '.join(str(school_raw).split())
         title = ' '.join(str(exam.get('test') or '').split())
         school = metrics.elidedText(school, Qt.TextElideMode.ElideRight, int(width * .44))
         title = metrics.elidedText(title, Qt.TextElideMode.ElideRight, int(width * .44))
         context = QAbstractTextDocumentLayout.PaintContext()
         edits = exam.get('paper_edits', {})
-        header = running_document(exam, 'header') if 'header' in edits else None
+        header = running_document(exam, 'header') if ('header' in edits and not locked) else None
         footer = running_document(exam, 'footer') if 'footer' in edits else None
         for page in range(page_count):
             if page and not writer.newPage():
@@ -812,3 +876,5 @@ def export_pdf(exam, path, answers=True):
             painter.restore()
     finally:
         painter.end()
+        if qfile is not None:
+            qfile.close()

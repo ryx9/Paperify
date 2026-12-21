@@ -10,11 +10,11 @@ Download the package for your system from [GitHub Releases](../../releases) (che
 
 - **Debian / Ubuntu (`.deb`)**:
   ```sh
-  sudo apt install ./paperify_1.1.0_amd64.deb
+  sudo apt install ./paperify_1.2.0_amd64.deb
   ```
 - **Fedora / RHEL / openSUSE (`.rpm`)**:
   ```sh
-  sudo dnf install ./paperify-1.1.0-1.x86_64.rpm
+  sudo dnf install ./paperify-1.2.0-1.x86_64.rpm
   ```
 - **Portable AppImage** (`Paperify-linux-x86_64.AppImage`):
   ```sh
@@ -34,6 +34,10 @@ Download the package for your system from [GitHub Releases](../../releases) (che
 - **Windows Installer (recommended)**: Download and run `Paperify-windows-x86_64-setup.exe` for Start Menu / Desktop shortcuts and clean uninstall support (installs per-user by default, with an option to install for all users).
 - **Portable executable**: Download `Paperify.exe` and run it directly without installing.
 
+### Android
+
+- **Android APK (`arm64-v8a`, Android 8.0+)**: Download `Paperify-android-arm64-v8a.apk` from GitHub Releases onto your Android phone or tablet and install it (enable *Install unknown apps* if prompted). Uses a touch-friendly 4-tab mobile layout (**Outline**, **Details**, **Question**, **Paper**) with local SQLite storage and offline A4 PDF export.
+
 ### From source (Python 3.12+)
 
 Install Python 3.12 and [uv](https://docs.astral.sh/uv/), then from this directory run:
@@ -46,7 +50,7 @@ Or install into a Python environment with `pip install .` (or `uv tool install .
 
 ## Downloads and releases
 
-Every push to `main` builds and verifies Windows (`Paperify-windows-x86_64-setup.exe`, `Paperify.exe`) and Linux (`Paperify-linux-x86_64.AppImage`, `.deb`, `.rpm`, and `.tar.gz`) packages in GitHub Actions. To publish a release, create and push a version tag such as `v1.1.0`; the workflow attaches all platform packages and `SHA256SUMS.txt` to the matching GitHub Release with generated notes.
+Every push to `main` builds and verifies Windows (`Paperify-windows-x86_64-setup.exe`, `Paperify.exe`), Linux (`Paperify-linux-x86_64.AppImage`, `.deb`, `.rpm`, and `.tar.gz`), and Android (`Paperify-android-arm64-v8a.apk`) packages in GitHub Actions. To publish a release, create and push a version tag such as `v1.2.0`; the workflow attaches all platform packages and `SHA256SUMS.txt` to the matching GitHub Release with generated notes.
 
 ## Saving and reopening papers
 
@@ -54,7 +58,7 @@ Paperify automatically reopens your last saved paper at startup. Use **File → 
 
 ## School branding
 
-Select **School name and logo** in **Paper details** to save your school name and optional logo. Saving applies the branding to the current paper and uses it for new papers. Each paper keeps its own copy, so changing the saved school later does not alter earlier papers. The logo is embedded in the local database and scaled to fit the PDF header. You can override the school name in an individual paper's details; use **School name and logo** to change the saved default or logo.
+School branding is fixed and unalterable across all desktop packages and the Android app: every paper uses the bundled official **DAR-E-ARQAM SCHOOLS** letterhead, bundled school logo (`paperify/assets/branding/school_logo.png`), bundled `Revue.ttf` masthead font, and bundled `JameelNooriNastaleeq.ttf` Urdu font.
 
 ## Build a test
 

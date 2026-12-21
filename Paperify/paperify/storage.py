@@ -1,15 +1,33 @@
 """Local exam library. Each save is an atomic SQLite transaction."""
 import csv
 import json
+import os
 import sqlite3
+import sys
 from pathlib import Path
 from datetime import datetime, timezone
 
-DB_PATH = Path.home() / '.local' / 'share' / 'Paperify' / 'paperify.sqlite3'
+
+def _default_db_path():
+    if sys.platform == 'android' or 'ANDROID_PRIVATE' in os.environ or 'ANDROID_ARGUMENT' in os.environ:
+        base = os.environ.get('ANDROID_PRIVATE')
+        if base:
+            return Path(base) / 'paperify.sqlite3'
+        try:
+            from PySide6.QtCore import QStandardPaths
+            app_dir = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppDataLocation)
+            if app_dir:
+                return Path(app_dir) / 'paperify.sqlite3'
+        except Exception:
+            pass
+    return Path.home() / '.local' / 'share' / 'Paperify' / 'paperify.sqlite3'
+
+
+DB_PATH = _default_db_path()
 
 class Library:
-    def __init__(self, path=DB_PATH):
-        self.path = Path(path)
+    def __init__(self, path=None):
+        self.path = Path(path) if path is not None else _default_db_path()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(self.path)
         self.db.execute('CREATE TABLE IF NOT EXISTS exams (id INTEGER PRIMARY KEY, title TEXT NOT NULL, data TEXT NOT NULL, updated TEXT NOT NULL)')
@@ -61,9 +79,15 @@ class Library:
 
 
 def import_csv(path):
+    import io
     exam = {'school': '', 'test': 'Imported test', 'class': '', 'subject': '', 'time': '', 'marks': '', 'sections': []}
     section = None
-    with open(path, newline='', encoding='utf-8-sig') as f:
+    if str(path).startswith('content://'):
+        from .document import read_file_bytes
+        stream = io.StringIO(read_file_bytes(path).decode('utf-8-sig'))
+    else:
+        stream = open(path, newline='', encoding='utf-8-sig')
+    with stream as f:
         for row in csv.reader(f):
             if not row: continue
             if row[0] == 'META':

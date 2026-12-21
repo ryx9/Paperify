@@ -14,11 +14,17 @@ from PySide6.QtWidgets import (QApplication, QWidget, QMainWindow, QVBoxLayout, 
     QStackedWidget, QButtonGroup, QGridLayout, QFrame, QScrollArea, QSizePolicy, QMenu)
 from .storage import Library, import_csv
 from .document import (
+    FIXED_SCHOOL_NAME,
     body_edit_matches_outline,
     body_key,
+    bundled_school_logo,
     export_pdf,
+    is_android,
+    is_branding_locked,
     iter_sections,
     make_document,
+    read_file_bytes,
+    register_brand_font,
     register_urdu_font,
     running_document,
     section_at,
@@ -125,7 +131,7 @@ class SchoolBrandingDialog(QDialog):
         path, _ = QFileDialog.getOpenFileName(self, 'Choose school logo', '', 'Images (*.png *.jpg *.jpeg *.bmp *.webp)')
         if not path: return
         try:
-            data = Path(path).read_bytes()
+            data = read_file_bytes(path)
             if QImage.fromData(data).isNull(): raise ValueError('Unsupported or invalid image')
             self.logo = base64.b64encode(data).decode('ascii'); self.update_preview()
         except (OSError, ValueError) as exc: QMessageBox.critical(self, 'Could not load logo', str(exc))
@@ -135,9 +141,14 @@ class SchoolBrandingDialog(QDialog):
 
 class App(QMainWindow):
     def __init__(self):
-        super().__init__(); self.library = Library(); self.exam = blank_exam(); self.exam_id = None; self.loading = False; self.edit_item = None; self.image = ''
+        super().__init__()
+        self._android = is_android()
+        self._branding_locked = is_branding_locked()
+        self.library = Library(); self.exam = blank_exam(); self.exam_id = None; self.loading = False; self.edit_item = None; self.image = ''
         self.urdu_ui_font = QFont(register_urdu_font(), 13)
-        self.setWindowTitle('Paperify'); self.resize(1280, 850)
+        self.setWindowTitle('Paperify')
+        if not self._android:
+            self.resize(1280, 850)
         self.timer = QTimer(self); self.timer.setSingleShot(True); self.timer.setInterval(500); self.timer.timeout.connect(self.persist)
         self.build_ui(); self.restore_last_exam()
     def build_ui(self):
@@ -145,11 +156,17 @@ class App(QMainWindow):
         outer = QVBoxLayout(root); outer.setContentsMargins(0, 0, 0, 0); outer.setSpacing(0)
 
         header = QFrame(); header.setObjectName('header'); top = QHBoxLayout(header)
-        top.setContentsMargins(24, 14, 24, 14); top.setSpacing(12)
+        if self._android:
+            top.setContentsMargins(12, 8, 12, 8); top.setSpacing(8)
+        else:
+            top.setContentsMargins(24, 14, 24, 14); top.setSpacing(12)
         brand = QLabel('PAPERIFY'); brand.setObjectName('brand'); top.addWidget(brand)
         divider = QLabel(' / '); divider.setObjectName('mutedHeader'); top.addWidget(divider)
         self.header_title = QLabel('Untitled test'); self.header_title.setObjectName('headerTitle'); top.addWidget(self.header_title, 1)
         self.status = QLabel('Saved locally'); self.status.setObjectName('saveStatus'); top.addWidget(self.status)
+        if self._android:
+            divider.hide()
+            self.status.hide()
         file_button = QPushButton('File')
         file_button.setObjectName('headerButton')
         file_menu = QMenu(file_button)
@@ -167,18 +184,32 @@ class App(QMainWindow):
         export_button = QPushButton('Export PDF'); export_button.setObjectName('primaryButton'); export_button.clicked.connect(self.export); top.addWidget(export_button)
         outer.addWidget(header)
 
-        split = QSplitter(Qt.Orientation.Horizontal); split.setChildrenCollapsible(False); outer.addWidget(split, 1)
-        sidebar = QFrame(); sidebar.setObjectName('sidebar'); side = QVBoxLayout(sidebar)
-        side.setContentsMargins(20, 22, 20, 20); side.setSpacing(10); split.addWidget(sidebar)
         self.navigation = QButtonGroup(self)
-        for index, label in enumerate(('Paper details', 'Question editor', 'Paper editor')):
-            button = QPushButton(label)
-            button.setObjectName('navigation')
-            button.setCheckable(True)
-            self.navigation.addButton(button, index)
-            side.addWidget(button)
-        self.navigation.button(0).setChecked(True)
-        side.addSpacing(14)
+        if self._android:
+            mobile_nav = QFrame(); mobile_nav.setObjectName('mobileNav')
+            nav_row = QHBoxLayout(mobile_nav); nav_row.setContentsMargins(8, 6, 8, 6); nav_row.setSpacing(6)
+            for index, label in ((3, 'Outline'), (0, 'Details'), (1, 'Question'), (2, 'Paper')):
+                button = QPushButton(label)
+                button.setObjectName('mobileNavButton')
+                button.setCheckable(True)
+                self.navigation.addButton(button, index)
+                nav_row.addWidget(button, 1)
+            self.navigation.button(0).setChecked(True)
+            outer.addWidget(mobile_nav)
+
+        sidebar = QFrame(); sidebar.setObjectName('sidebar'); side = QVBoxLayout(sidebar)
+        if self._android:
+            side.setContentsMargins(12, 12, 12, 12); side.setSpacing(8)
+        else:
+            side.setContentsMargins(20, 22, 20, 20); side.setSpacing(10)
+            for index, label in enumerate(('Paper details', 'Question editor', 'Paper editor')):
+                button = QPushButton(label)
+                button.setObjectName('navigation')
+                button.setCheckable(True)
+                self.navigation.addButton(button, index)
+                side.addWidget(button)
+            self.navigation.button(0).setChecked(True)
+            side.addSpacing(14)
         title = QLabel('Paper outline'); title.setObjectName('sectionHeading'); side.addWidget(title)
         self.outline_summary = QLabel(); self.outline_summary.setObjectName('subtle'); side.addWidget(self.outline_summary)
         self.tree = QTreeWidget(); self.tree.setFont(self.urdu_ui_font); self.tree.setHeaderHidden(True); self.tree.setIndentation(18)
@@ -194,21 +225,33 @@ class App(QMainWindow):
         self.delete_outline = QPushButton('Delete'); self.delete_outline.clicked.connect(self.delete_item); actions2.addWidget(self.delete_outline)
         new_question = QPushButton('+ New question'); new_question.setObjectName('secondaryButton'); new_question.clicked.connect(self.start_question); side.addWidget(new_question)
 
-        workspace = QWidget(); work = QVBoxLayout(workspace); work.setContentsMargins(28, 22, 28, 20); split.addWidget(workspace); split.setSizes([340, 860])
         self.tabs = QStackedWidget()
         self.navigation.idClicked.connect(self.tabs.setCurrentIndex)
-        self.tabs.currentChanged.connect(lambda index: self.navigation.button(index).setChecked(True))
-        work.addWidget(self.tabs)
+        self.tabs.currentChanged.connect(
+            lambda index: self.navigation.button(index).setChecked(True) if self.navigation.button(index) else None
+        )
+        if self._android:
+            self._mobile_sidebar = sidebar
+            outer.addWidget(self.tabs, 1)
+        else:
+            split = QSplitter(Qt.Orientation.Horizontal); split.setChildrenCollapsible(False); outer.addWidget(split, 1)
+            split.addWidget(sidebar)
+            workspace = QWidget(); work = QVBoxLayout(workspace); work.setContentsMargins(28, 22, 28, 20); split.addWidget(workspace); split.setSizes([340, 860])
+            work.addWidget(self.tabs)
 
-        details = QWidget(); details_layout = QVBoxLayout(details); details_layout.setContentsMargins(18, 22, 18, 18)
+        details_scroll = QScrollArea(); details_scroll.setWidgetResizable(True); details_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        details = QWidget(); details_layout = QVBoxLayout(details)
+        details_layout.setContentsMargins(12, 14, 12, 14) if self._android else details_layout.setContentsMargins(18, 22, 18, 18)
         heading = QLabel('Paper details')
         heading.setObjectName('pageHeading')
         details_layout.addWidget(heading)
         self.fields = {}
+        self.branding_button = None
         groups = (
             ('School and paper identity', [('school', 'School'), ('test', 'Test title'), ('code', 'Paper code'), ('session', 'Academic session')]),
             ('Exam details', [('class', 'Class'), ('subject', 'Subject'), ('time', 'Duration'), ('marks', 'Total marks'), ('paper_date', 'Paper date'), ('syllabus', 'Syllabus / coverage')]),
         )
+        grid_cols = 1 if self._android else 2
         for group_title, fields in groups:
             card = QGroupBox(group_title)
             grid = QGridLayout(card)
@@ -217,21 +260,44 @@ class App(QMainWindow):
                 field = QLineEdit()
                 field.setFont(self.urdu_ui_font)
                 field.setLayoutDirection(Qt.LayoutDirection.LayoutDirectionAuto)
+                if key == 'school' and self._branding_locked:
+                    field.setText(FIXED_SCHOOL_NAME)
+                    field.setReadOnly(True)
+                    field.setEnabled(False)
                 field.textChanged.connect(self.paper_details_changed)
                 self.fields[key] = field
                 caption = QLabel(label)
                 caption.setBuddy(field)
-                row, col = divmod(i, 2)
+                row, col = divmod(i, grid_cols)
                 grid.addWidget(caption, row * 2, col)
                 grid.addWidget(field, row * 2 + 1, col)
                 grid.setColumnStretch(col, 1)
             if fields[0][0] == 'school':
-                branding = QPushButton('School name and logo…')
-                branding.clicked.connect(self.edit_branding)
-                grid.addWidget(branding, ((len(fields) + 1) // 2) * 2, 0, 1, 2, Qt.AlignmentFlag.AlignLeft)
+                bottom_row = ((len(fields) + grid_cols - 1) // grid_cols) * 2
+                if self._branding_locked:
+                    badge = QWidget()
+                    badge_row = QHBoxLayout(badge); badge_row.setContentsMargins(0, 4, 0, 0); badge_row.setSpacing(10)
+                    logo_preview = QLabel()
+                    logo_img = bundled_school_logo()
+                    logo_preview.setPixmap(
+                        QPixmap.fromImage(logo_img).scaled(
+                            36, 44, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
+                        )
+                    )
+                    badge_row.addWidget(logo_preview)
+                    locked_note = QLabel(f'Fixed school branding: {FIXED_SCHOOL_NAME}')
+                    locked_note.setObjectName('subtle')
+                    badge_row.addWidget(locked_note, 1)
+                    grid.addWidget(badge, bottom_row, 0, 1, grid_cols, Qt.AlignmentFlag.AlignLeft)
+                else:
+                    branding = QPushButton('School name and logo…')
+                    branding.clicked.connect(self.edit_branding)
+                    self.branding_button = branding
+                    grid.addWidget(branding, bottom_row, 0, 1, grid_cols, Qt.AlignmentFlag.AlignLeft)
             details_layout.addWidget(card)
         details_layout.addStretch()
-        self.tabs.addWidget(details)
+        details_scroll.setWidget(details)
+        self.tabs.addWidget(details_scroll)
 
         scroll = QScrollArea(); scroll.setWidgetResizable(True); scroll.setFrameShape(QFrame.Shape.NoFrame)
         editor = QWidget(); ql = QVBoxLayout(editor); ql.setContentsMargins(18, 22, 18, 18); ql.setSpacing(10)
@@ -354,12 +420,16 @@ class App(QMainWindow):
         button = QPushButton('Clear editor'); button.clicked.connect(self.clear_editor); buttons.addWidget(button); buttons.addStretch()
         ql.addStretch(); scroll.setWidget(editor); self.tabs.addWidget(editor_page)
 
-        preview_page = QWidget(); pv = QVBoxLayout(preview_page); pv.setContentsMargins(18, 22, 18, 18)
+        preview_page = QWidget(); pv = QVBoxLayout(preview_page)
+        pv.setContentsMargins(10, 12, 10, 12) if self._android else pv.setContentsMargins(18, 22, 18, 18)
         preview_bar = QHBoxLayout(); pv.addLayout(preview_bar)
         preview_title = QLabel('Paper editor'); preview_title.setObjectName('pageHeading'); preview_bar.addWidget(preview_title, 1)
-        self.with_answers = QCheckBox('Include answer space'); self.with_answers.setChecked(True); self.with_answers.toggled.connect(self.refresh_preview); preview_bar.addWidget(self.with_answers)
+        self.with_answers = QCheckBox('Answer space' if self._android else 'Include answer space'); self.with_answers.setChecked(True); self.with_answers.toggled.connect(self.refresh_preview); preview_bar.addWidget(self.with_answers)
         self.paper_part = QComboBox()
-        self.paper_part.addItems(['Paper body', 'Running header', 'Footer'])
+        self.paper_part.addItem('Paper body', 'body')
+        if not self._branding_locked:
+            self.paper_part.addItem('Running header', 'header')
+        self.paper_part.addItem('Footer', 'footer')
         self.paper_part.currentIndexChanged.connect(self.refresh_preview)
         preview_bar.addWidget(self.paper_part)
         self.paper_hint = QLabel()
@@ -368,8 +438,13 @@ class App(QMainWindow):
         pv.addWidget(self.paper_hint)
         toolbar = QHBoxLayout()
         pv.addLayout(toolbar)
-        preview_split = QSplitter(Qt.Orientation.Horizontal); preview_split.setChildrenCollapsible(False); pv.addWidget(preview_split, 1)
-        self.preview = PaperEditor(); self.preview.setObjectName('paperPreview'); self.preview.setLineWrapMode(QTextEdit.LineWrapMode.FixedPixelWidth); self.preview.setLineWrapColumnOrWidth(680); preview_split.addWidget(self.preview)
+        preview_split = QSplitter(Qt.Orientation.Vertical if self._android else Qt.Orientation.Horizontal); preview_split.setChildrenCollapsible(False); pv.addWidget(preview_split, 1)
+        self.preview = PaperEditor(); self.preview.setObjectName('paperPreview')
+        if self._android:
+            self.preview.setLineWrapMode(QTextEdit.LineWrapMode.WidgetWidth)
+        else:
+            self.preview.setLineWrapMode(QTextEdit.LineWrapMode.FixedPixelWidth); self.preview.setLineWrapColumnOrWidth(680)
+        preview_split.addWidget(self.preview)
         self.preview.textChanged.connect(self.paper_edited)
         edit_menu = QMenu(self)
         for label, action in [('Undo', self.preview.undo), ('Redo', self.preview.redo),
@@ -386,33 +461,41 @@ class App(QMainWindow):
         menu_button = QPushButton('Edit')
         menu_button.setMenu(edit_menu)
         toolbar.addWidget(menu_button)
-        self.p_bold_btn = QPushButton('Bold'); self.p_bold_btn.setObjectName('formatButton'); self.p_bold_btn.setCheckable(True); self.p_bold_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.p_bold_btn = QPushButton('B' if self._android else 'Bold'); self.p_bold_btn.setObjectName('formatButton'); self.p_bold_btn.setCheckable(True); self.p_bold_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.p_bold_btn.clicked.connect(self.preview.toggle_bold)
         toolbar.addWidget(self.p_bold_btn)
-        self.p_italic_btn = QPushButton('Italic'); self.p_italic_btn.setObjectName('formatButton'); self.p_italic_btn.setCheckable(True); self.p_italic_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.p_italic_btn = QPushButton('I' if self._android else 'Italic'); self.p_italic_btn.setObjectName('formatButton'); self.p_italic_btn.setCheckable(True); self.p_italic_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.p_italic_btn.clicked.connect(self.preview.toggle_italic)
         toolbar.addWidget(self.p_italic_btn)
-        self.p_underline_btn = QPushButton('Underline'); self.p_underline_btn.setObjectName('formatButton'); self.p_underline_btn.setCheckable(True); self.p_underline_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.p_underline_btn = QPushButton('U' if self._android else 'Underline'); self.p_underline_btn.setObjectName('formatButton'); self.p_underline_btn.setCheckable(True); self.p_underline_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.p_underline_btn.clicked.connect(self.preview.toggle_underline)
         toolbar.addWidget(self.p_underline_btn)
         self.preview.currentCharFormatChanged.connect(self._sync_preview_format_buttons)
-        for label, align in [('Left', Qt.AlignmentFlag.AlignLeft), ('Center', Qt.AlignmentFlag.AlignHCenter),
-                             ('Right', Qt.AlignmentFlag.AlignRight)]:
+        align_buttons = (
+            [('L', Qt.AlignmentFlag.AlignLeft), ('C', Qt.AlignmentFlag.AlignHCenter), ('R', Qt.AlignmentFlag.AlignRight)]
+            if self._android
+            else [('Left', Qt.AlignmentFlag.AlignLeft), ('Center', Qt.AlignmentFlag.AlignHCenter), ('Right', Qt.AlignmentFlag.AlignRight)]
+        )
+        for label, align in align_buttons:
             button = QPushButton(label)
             button.clicked.connect(lambda checked=False, alignment=align: self.preview.setAlignment(alignment))
             toolbar.addWidget(button)
         toolbar.addStretch()
-        placement = self.placement_panel = QWidget(); place_layout = QVBoxLayout(placement); place_layout.setContentsMargins(14, 0, 0, 0)
+        placement = self.placement_panel = QWidget(); place_layout = QVBoxLayout(placement)
+        place_layout.setContentsMargins(0, 8, 0, 0) if self._android else place_layout.setContentsMargins(14, 0, 0, 0)
         heading = QLabel('Image placement'); heading.setObjectName('sectionHeading'); place_layout.addWidget(heading)
         tip = QLabel('Select an image below. Drag it across the paper and drag the corner to resize. Text flows above and below it.'); tip.setObjectName('subtle'); tip.setWordWrap(True); place_layout.addWidget(tip)
         self.image_selector = QComboBox(); self.image_selector.currentIndexChanged.connect(self.select_layout_image); place_layout.addWidget(self.image_selector)
         self.image_layout = ImageLayout(); self.image_layout.layoutChanged.connect(self.image_layout_changed); place_layout.addWidget(self.image_layout)
         self.layout_hint = QLabel('Add an image to a question to arrange it here.'); self.layout_hint.setObjectName('subtle'); self.layout_hint.setWordWrap(True); place_layout.addWidget(self.layout_hint); place_layout.addStretch()
         preview_split.addWidget(placement); preview_split.setSizes([600, 300])
-        self.tabs.addWidget(preview_page); self.tabs.currentChanged.connect(self.tab_changed)
+        self.tabs.addWidget(preview_page)
+        if self._android:
+            self.tabs.addWidget(self._mobile_sidebar)
+        self.tabs.currentChanged.connect(self.tab_changed)
         self.update_words_mode()
         self.update_type(); self.update_outline_actions()
-        self.setStyleSheet("""
+        stylesheet = """
             QMainWindow, QWidget#appRoot { background: #f4f6f9; color: #202b3b; }
             QWidget { font-size: 13px; color: #202b3b; }
             QFrame#header { background: #172a3e; }
@@ -420,6 +503,9 @@ class App(QMainWindow):
             QLabel#headerTitle { color: white; font-weight: 600; font-size: 14px; }
             QLabel#mutedHeader, QLabel#saveStatus { color: #b6c8d5; }
             QFrame#sidebar { background: #eaf0f4; border-right: 1px solid #d7e1e8; }
+            QFrame#mobileNav { background: #e3ecf2; border-bottom: 1px solid #cbd7e0; }
+            QPushButton#mobileNavButton { background: transparent; border: 0; border-radius: 6px; padding: 8px 6px; color: #23384d; font-weight: 700; }
+            QPushButton#mobileNavButton:checked { background: #183963; color: white; }
             QLabel#sectionHeading { font-size: 18px; font-weight: 700; color: #172a3e; }
             QLabel#pageHeading { font-size: 23px; font-weight: 700; color: #172a3e; }
             QLabel#subtle { color: #617486; font-size: 12px; }
@@ -448,7 +534,16 @@ class App(QMainWindow):
             QMenu::item:selected { background:#dae8f5; }
             QScrollArea { background: transparent; }
             QTextEdit#paperPreview { background: white; padding: 24px; }
-        """)
+        """
+        if self._android:
+            stylesheet += """
+                QWidget { font-size: 14px; }
+                QLabel#pageHeading { font-size: 19px; }
+                QPushButton { min-height: 36px; padding: 8px 10px; }
+                QLineEdit, QComboBox, QSpinBox { min-height: 36px; }
+                QTextEdit#paperPreview { padding: 12px; }
+            """
+        self.setStyleSheet(stylesheet)
     def eventFilter(self, obj, event):
         if event.type() == QEvent.Type.FocusIn and obj in (self.text, self.comp_passage, self.comp_q_text):
             self._active_q_editor = obj
@@ -570,7 +665,7 @@ class App(QMainWindow):
 
     def activity_image_dropped(self, path, index):
         try:
-            data = Path(path).read_bytes()
+            data = read_file_bytes(path)
             if QImage.fromData(data).isNull(): raise ValueError('Unsupported or invalid image')
             item = {'kind': 'image', 'image': base64.b64encode(data).decode('ascii'), 'caption': '', 'answer': 'Box'}
             index = len(self.activity_items) if index < 0 else min(index + 1, len(self.activity_items))
@@ -745,18 +840,29 @@ class App(QMainWindow):
                 removed = True
         return removed
 
+    def _enforce_locked_branding(self, exam=None):
+        if not self._branding_locked:
+            return
+        target = self.exam if exam is None else exam
+        target['school'] = FIXED_SCHOOL_NAME
+        target['school_logo'] = ''
+        edits = target.get('paper_edits')
+        if isinstance(edits, dict):
+            edits.pop('header', None)
+
     def paper_details_changed(self, *args):
         if self.loading:
             return
         self.invalidate_body_edits()
         self.invalidate_chrome_edits()
         self.changed()
-        if self.tabs.currentIndex() == 2 and self.paper_part.currentIndex() == 0:
+        if self.tabs.currentIndex() == 2 and self.paper_part.currentData() == 'body':
             self.refresh_preview()
     def persist(self):
         if self.loading: return False
         try:
             for k, field in self.fields.items(): self.exam[k] = field.text()
+            self._enforce_locked_branding()
             self.exam_id = self.library.save(self.exam, self.exam_id); self.status.setText('Saved locally'); self.timer.stop(); return True
         except Exception as exc:
             self.status.setText('Save failed'); QMessageBox.critical(self,'Could not save',str(exc)); return False
@@ -793,6 +899,7 @@ class App(QMainWindow):
             QMessageBox.critical(self, 'Could not open paper', str(exc))
     def set_exam(self, exam, exam_id=None):
         self.loading=True; self.exam=exam; self.exam.setdefault('sections',[]); self.exam_id=exam_id
+        self._enforce_locked_branding()
         for k,field in self.fields.items(): field.setText(str(exam.get(k,'')))
         self.clear_editor(); self.rebuild(); self.loading=False
         self.discard_stale_body_edits()
@@ -802,8 +909,14 @@ class App(QMainWindow):
     def new_exam(self):
         if not self.confirm_discard(): return
         if self.exam_id is not None and not self.persist(): return
-        exam = blank_exam(); exam.update(self.library.get_branding()); self.set_exam(exam)
+        exam = blank_exam()
+        if not self._branding_locked:
+            exam.update(self.library.get_branding())
+        self._enforce_locked_branding(exam)
+        self.set_exam(exam)
     def edit_branding(self):
+        if self._branding_locked:
+            return
         dialog = SchoolBrandingDialog(self, self.library.get_branding())
         if not dialog.exec(): return
         branding = dialog.branding()
@@ -836,13 +949,18 @@ class App(QMainWindow):
         if accepted and listing.currentItem():
             ident=listing.currentItem().data(Qt.ItemDataRole.UserRole); self.set_exam(self.library.load(ident),ident)
         elif deleted_current:
-            exam = blank_exam(); exam.update(self.library.get_branding()); self.set_exam(exam)
+            exam = blank_exam()
+            if not self._branding_locked:
+                exam.update(self.library.get_branding())
+            self._enforce_locked_branding(exam)
+            self.set_exam(exam)
     def import_old(self):
         if not self.confirm_discard(): return
         path,_=QFileDialog.getOpenFileName(self,'Import old CSV','','CSV files (*.csv)')
         if path:
             try:
                 imported = import_csv(path)
+                self._enforce_locked_branding(imported)
                 if self.persist(): self.set_exam(imported)
             except Exception as exc: QMessageBox.critical(self,'Import failed',str(exc))
     def _section_label(self, path):
@@ -1098,12 +1216,12 @@ class App(QMainWindow):
 
     def load_image_file(self, path):
         try:
-            data = Path(path).read_bytes()
+            data = read_file_bytes(path)
             img = QImage.fromData(data)
             if img.isNull():
                 raise ValueError('Unsupported or invalid image')
             self.image = base64.b64encode(data).decode('ascii')
-            self.image_label.setText(Path(path).name)
+            self.image_label.setText('Image attached' if str(path).startswith('content://') else Path(path).name)
             self.draft_layout.set_image(img, 0., .45)
         except (ValueError, OSError) as exc:
             QMessageBox.critical(self, 'Image error', str(exc))
@@ -1187,7 +1305,12 @@ class App(QMainWindow):
         self.invalidate_body_edits()
         self.clear_editor(); self.rebuild(); self._select_section_path(sec_path); self.changed(); self.refresh_preview(); return True
     def paper_key(self):
-        return (body_key(self.with_answers.isChecked()), 'header', 'footer')[self.paper_part.currentIndex()]
+        part = self.paper_part.currentData()
+        if part == 'header' and not self._branding_locked:
+            return 'header'
+        if part == 'footer':
+            return 'footer'
+        return body_key(self.with_answers.isChecked())
 
     def update_paper_hint(self):
         key = self.paper_key()
@@ -1236,6 +1359,7 @@ class App(QMainWindow):
 
     def refresh_preview(self):
         for k,field in self.fields.items(): self.exam[k]=field.text()
+        self._enforce_locked_branding()
         self.load_paper_part()
         raw_current = self.image_selector.currentData()
         current = (_as_path(raw_current[0]), int(raw_current[1])) if raw_current is not None else None
@@ -1252,7 +1376,7 @@ class App(QMainWindow):
                 if raw is not None and (_as_path(raw[0]), int(raw[1])) == current:
                     self.image_selector.setCurrentIndex(idx)
                     break
-        self.image_selector.blockSignals(False); self.placement_panel.setVisible(self.image_selector.count() > 0 and self.paper_part.currentIndex() == 0 and self.paper_key() not in self.exam.get('paper_edits', {})); self.select_layout_image()
+        self.image_selector.blockSignals(False); self.placement_panel.setVisible(self.image_selector.count() > 0 and self.paper_part.currentData() == 'body' and self.paper_key() not in self.exam.get('paper_edits', {})); self.select_layout_image()
     def select_layout_image(self, *args):
         selected = self.image_selector.currentData()
         self.image_layout.setEnabled(selected is not None)
@@ -1278,9 +1402,9 @@ class App(QMainWindow):
         self.load_paper_part()
     def export(self):
         if self.editor_has_content() and QMessageBox.question(self, 'Question draft', 'The question in the editor has not been added or updated. Export the saved paper anyway?') != QMessageBox.StandardButton.Yes: return
-        self.persist(); path,_=QFileDialog.getSaveFileName(self,'Export PDF',self.exam.get('subject','test')+'.pdf','PDF files (*.pdf)')
+        self.persist(); path,_=QFileDialog.getSaveFileName(self,'Export PDF',(self.exam.get('subject') or 'test')+'.pdf','PDF files (*.pdf)')
         if path:
-            if not path.lower().endswith('.pdf'): path += '.pdf'
+            if not path.startswith('content://') and not path.lower().endswith('.pdf'): path += '.pdf'
             try: export_pdf(self.exam,path,self.with_answers.isChecked()); QMessageBox.information(self,'Exported',f'Saved to {path}')
             except Exception as exc: QMessageBox.critical(self,'Export failed',str(exc))
     def closeEvent(self,event):
@@ -1318,9 +1442,16 @@ def _self_check():
     font_family = register_urdu_font()
     if not font_family:
         raise RuntimeError('Failed to register Urdu font')
-    mathlive_html = Path(__file__).resolve().parent / 'assets' / 'mathlive' / 'editor.html'
-    if not mathlive_html.is_file():
-        raise RuntimeError(f'Missing MathLive asset: {mathlive_html}')
+    brand_font = register_brand_font()
+    if not brand_font:
+        raise RuntimeError('Failed to register bundled Revue brand font')
+    school_logo = bundled_school_logo()
+    if school_logo.isNull():
+        raise RuntimeError('Failed to load bundled school logo')
+    if not is_android():
+        mathlive_html = Path(__file__).resolve().parent / 'assets' / 'mathlive' / 'editor.html'
+        if not mathlive_html.is_file():
+            raise RuntimeError(f'Missing MathLive asset: {mathlive_html}')
     eq_image = render_equation(r'\frac53+\frac48')
     if eq_image.isNull():
         raise RuntimeError('Equation renderer returned a null image')
@@ -1360,7 +1491,10 @@ def run():
     window=App()
     if not icon.isNull():
         window.setWindowIcon(icon)
-    window.show()
+    if is_android():
+        window.showMaximized()
+    else:
+        window.show()
     return app.exec()
 
 

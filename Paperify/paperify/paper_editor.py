@@ -58,7 +58,11 @@ class PaperEditor(QTextEdit):
     def choose_image(self):
         path, _ = QFileDialog.getOpenFileName(self, 'Insert or replace image', '', 'Images (*.png *.jpg *.jpeg *.bmp *.webp)')
         if path:
-            image = QImage(path)
+            from .document import read_file_bytes
+            try:
+                image = QImage.fromData(read_file_bytes(path))
+            except OSError:
+                image = QImage()
             if image.isNull():
                 QMessageBox.warning(self, 'Image error', 'Could not read the image.')
             else:
