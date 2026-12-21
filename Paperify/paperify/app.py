@@ -398,11 +398,14 @@ class App(QMainWindow):
         new_question = QPushButton('+ New question'); new_question.setObjectName('primaryButton' if self._android else 'secondaryButton'); new_question.clicked.connect(self.start_question)
 
         if self._android:
-            outline_top = QHBoxLayout()
-            outline_top.setSpacing(8)
+            outline_top = QVBoxLayout()
+            outline_top.setSpacing(4)
             outline_top.addWidget(title)
-            outline_top.addStretch()
-            outline_top.addWidget(self.outline_summary)
+            badge_row = QHBoxLayout()
+            badge_row.setContentsMargins(0, 0, 0, 0)
+            badge_row.addWidget(self.outline_summary)
+            badge_row.addStretch()
+            outline_top.addLayout(badge_row)
             side.addLayout(outline_top)
 
             tree_card, tree_card_layout = make_mobile_card()

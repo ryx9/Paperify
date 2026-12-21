@@ -137,6 +137,7 @@ def make_mobile_card(title=None, subtitle=None, *, object_name='mobileCard', par
     if title:
         heading = QLabel(title.upper())
         heading.setObjectName('cardEyebrow')
+        heading.setWordWrap(True)
         layout.addWidget(heading)
     if subtitle:
         sub = QLabel(subtitle)
