@@ -8,8 +8,10 @@ import re
 from PySide6.QtCore import QBuffer, QIODevice, QRect, QTimer, Qt, QUrl
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QImage, QPainter, QPixmap
 from PySide6.QtWidgets import (
-    QDialog, QDialogButtonBox, QGridLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout,
+    QDialog, QDialogButtonBox, QFrame, QGridLayout, QLabel, QLineEdit,
+    QPushButton, QScrollArea, QVBoxLayout, QWidget,
 )
+from .mobile import enable_touch_scroll, fit_mobile_dialog
 
 
 def _load_web_engine_view():
@@ -194,17 +196,34 @@ class EquationDialog(QDialog):
             self.editor.loadFinished.connect(self._set_initial_value)
             layout.addWidget(self.editor, 1)
         else:
-            self.resize(520, 340)
+            from .document import is_android
+            mobile = is_android()
+            if mobile:
+                fit_mobile_dialog(self, parent, max_width=460, height_ratio=0.76)
+                layout.setContentsMargins(10, 10, 10, 10)
+                layout.setSpacing(8)
+            else:
+                self.resize(520, 360)
+
+            scroll = QScrollArea()
+            scroll.setWidgetResizable(True)
+            scroll.setFrameShape(QFrame.Shape.NoFrame)
+            body = QWidget()
+            body_layout = QVBoxLayout(body)
+            body_layout.setContentsMargins(0, 0, 0, 0)
+            body_layout.setSpacing(8)
+
             hint = QLabel("Type a formula or tap the math buttons below (supports fractions, roots, powers, and symbols):")
             hint.setWordWrap(True)
-            layout.addWidget(hint)
+            body_layout.addWidget(hint)
 
             self.formula_input = QLineEdit(self.latex)
             self.formula_input.setPlaceholderText(r'e.g. \frac{x^2 + 1}{\sqrt{9}} = 3')
             self.formula_input.textChanged.connect(self._update_fallback_preview)
-            layout.addWidget(self.formula_input)
+            body_layout.addWidget(self.formula_input)
 
             keypad = QGridLayout()
+            keypad.setSpacing(6)
             buttons = [
                 ('a/b', r'\frac{a}{b}'), ('x²', r'^{2}'), ('xₙ', r'_{1}'), ('√x', r'\sqrt{}'),
                 ('±', r'\pm '), ('×', r'\times '), ('÷', r'\div '), ('π', r'\pi '),
@@ -212,15 +231,24 @@ class EquationDialog(QDialog):
             ]
             for idx, (label, snippet) in enumerate(buttons):
                 btn = QPushButton(label)
+                btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+                if mobile:
+                    btn.setMinimumHeight(42)
                 btn.clicked.connect(lambda _=False, s=snippet: self.formula_input.insert(s))
                 keypad.addWidget(btn, idx // 4, idx % 4)
-            layout.addLayout(keypad)
+            body_layout.addLayout(keypad)
 
             self.preview_label = QLabel()
             self.preview_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
             self.preview_label.setMinimumHeight(56)
+            self.preview_label.setWordWrap(True)
             self.preview_label.setStyleSheet('background:#f8fafc; border:1px solid #cbd6e0; border-radius:6px; padding:6px;')
-            layout.addWidget(self.preview_label)
+            body_layout.addWidget(self.preview_label)
+            body_layout.addStretch()
+            scroll.setWidget(body)
+            if mobile:
+                enable_touch_scroll(scroll)
+            layout.addWidget(scroll, 1)
             self._update_fallback_preview()
 
         self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
@@ -237,8 +265,10 @@ class EquationDialog(QDialog):
         try:
             img = render_equation(text)
             pm = QPixmap.fromImage(img)
-            if pm.width() > 460 or pm.height() > 48:
-                pm = pm.scaled(460, 48, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+            avail_w = self.preview_label.width() - 16 if self.preview_label.width() > 60 else 280
+            max_w = max(200, min(460, avail_w))
+            if pm.width() > max_w or pm.height() > 48:
+                pm = pm.scaled(max_w, 48, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
             self.preview_label.setPixmap(pm)
         except ValueError as exc:
             self.preview_label.setPixmap(QPixmap())

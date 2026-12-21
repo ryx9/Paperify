@@ -164,6 +164,7 @@ app['package.name'] = 'paperify'
 app['package.domain'] = 'org.paperify'
 app['version'] = app_version
 app['orientation'] = 'portrait, landscape'
+app['fullscreen'] = '0'
 app['icon.filename'] = 'paperify/assets/icons/paperify.png'
 app['android.archs'] = android_abi
 

@@ -725,4 +725,75 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn('<img', resaved['options_html'][1].lower())
         self.assertIn(r'$\sqrt{4}$', resaved['options'][2])
 
+    def test_android_touch_scrolling_responsive_width_and_paper_edit_toggle(self):
+        from PySide6.QtGui import QPointingDevice
+        from PySide6.QtWidgets import QScroller
+
+        with patch.dict(os.environ, {'PAPERIFY_ANDROID': '1'}):
+            mobile_lib = Library(Path(self.tmp.name) / 'mobile_ux.sqlite3')
+            with patch.object(main, 'Library', return_value=mobile_lib):
+                mw = main.App()
+            try:
+                mw.resize(360, 640)
+                mw.show()
+                QTest.qWait(20)
+
+                # All mobile scroll containers have kinetic QScroller attached
+                for target in (mw.details_scroll.viewport(), mw.editor_scroll.viewport(), mw.tree.viewport(), mw.preview.viewport()):
+                    self.assertTrue(QScroller.hasScroller(target))
+
+                # Window fits a 360px phone viewport without forcing wider minimum width
+                self.assertLessEqual(mw.minimumSizeHint().width(), 360)
+
+                # Details tab scrolls smoothly via touch swipe
+                dev = QTest.createTouchDevice(QPointingDevice.DeviceType.TouchScreen)
+                mw.tabs.setCurrentIndex(0)
+                QTest.qWait(20)
+                wh = mw.windowHandle()
+                self.assertGreater(mw.details_scroll.verticalScrollBar().maximum(), 0)
+                QTest.touchEvent(wh, dev).press(0, QPoint(180, 460))
+                QTest.qWait(16)
+                for y in range(430, 120, -30):
+                    QTest.touchEvent(wh, dev).move(0, QPoint(180, y))
+                    QTest.qWait(16)
+                QTest.touchEvent(wh, dev).release(0, QPoint(180, 120))
+                QTest.qWait(40)
+                self.assertGreater(mw.details_scroll.verticalScrollBar().value(), 0)
+
+                # Question editor hides empty draft_layout canvas and auto-grows editors without nested scrollbars
+                mw.tabs.setCurrentIndex(1)
+                mw.kind.setCurrentText('Multiple choice')
+                QTest.qWait(20)
+                self.assertFalse(mw.draft_layout.isVisible())
+                self.assertEqual(mw.text.verticalScrollBarPolicy(), Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+                initial_h = mw.extra.height()
+                mw.extra.setPlainText('\n'.join(f'Option {i}' for i in range(12)))
+                QTest.qWait(20)
+                self.assertGreater(mw.extra.height(), initial_h)
+                mw.clear_editor()
+
+                # Paper tab defaults to touch-scroll read-only mode; Edit toggle unlocks direct editing
+                mw.tabs.setCurrentIndex(2)
+                QTest.qWait(20)
+                self.assertTrue(mw.preview.isReadOnly())
+                self.assertFalse(mw.preview_toolbar_widget.isVisible())
+                mw.mobile_edit_paper_btn.click()
+                QTest.qWait(20)
+                self.assertFalse(mw.preview.isReadOnly())
+                self.assertTrue(mw.preview_toolbar_widget.isVisible())
+                mw.mobile_edit_paper_btn.click()
+                QTest.qWait(20)
+                self.assertTrue(mw.preview.isReadOnly())
+                self.assertFalse(mw.preview_toolbar_widget.isVisible())
+
+                # SectionDialog does not enforce desktop 420px minimum width on phones
+                sec_dlg = main.SectionDialog(mw)
+                try:
+                    self.assertLessEqual(sec_dlg.minimumWidth(), 360)
+                finally:
+                    sec_dlg.close()
+            finally:
+                mw.close()
+
+
 
