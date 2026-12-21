@@ -11,21 +11,47 @@ set -euo pipefail
 #   - JDK 17 and standard python-for-android Linux build tools
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DIST_DIR="${ROOT_DIR}/dist"
-STAGE_DIR="${ROOT_DIR}/build/android-stage"
 WHEELS_DIR="${ANDROID_WHEELS_DIR:-${ROOT_DIR}/build/android-wheels}"
 
 PYSIDE_VERSION="${PYSIDE_VERSION:-6.10.1}"
 WHEEL_PY_TAG="${WHEEL_PY_TAG:-cp311}"
-WHEEL_ARCH="${WHEEL_ARCH:-android_aarch64}"
 
+# Accept either ANDROID_ABI (arm64-v8a, armeabi-v7a, x86_64, x86) or WHEEL_ARCH
+if [[ -n "${ANDROID_ABI:-}" && -z "${WHEEL_ARCH:-}" ]]; then
+    case "${ANDROID_ABI}" in
+        arm64-v8a)   WHEEL_ARCH="android_aarch64" ;;
+        armeabi-v7a) WHEEL_ARCH="android_armv7a" ;;
+        x86_64)      WHEEL_ARCH="android_x86_64" ;;
+        x86)         WHEEL_ARCH="android_i686" ;;
+        *)
+            echo "ERROR: Unsupported ANDROID_ABI=${ANDROID_ABI}" >&2
+            exit 1
+            ;;
+    esac
+fi
+
+WHEEL_ARCH="${WHEEL_ARCH:-android_aarch64}"
+case "${WHEEL_ARCH}" in
+    android_aarch64) ANDROID_ABI="arm64-v8a";   PLAT_NAME="aarch64"; HAS_PREBUILT_WHEELS=1 ;;
+    android_armv7a)  ANDROID_ABI="armeabi-v7a"; PLAT_NAME="armv7a";  HAS_PREBUILT_WHEELS=0 ;;
+    android_x86_64)  ANDROID_ABI="x86_64";      PLAT_NAME="x86_64";  HAS_PREBUILT_WHEELS=1 ;;
+    android_i686)    ANDROID_ABI="x86";         PLAT_NAME="i686";    HAS_PREBUILT_WHEELS=0 ;;
+    *)
+        echo "ERROR: Unsupported WHEEL_ARCH=${WHEEL_ARCH}" >&2
+        exit 1
+        ;;
+esac
+
+STAGE_DIR="${ROOT_DIR}/build/android-stage-${ANDROID_ABI}"
 PYSIDE_WHEEL="${PYSIDE_WHEEL:-${WHEELS_DIR}/PySide6-${PYSIDE_VERSION}-${PYSIDE_VERSION}-${WHEEL_PY_TAG}-${WHEEL_PY_TAG}-${WHEEL_ARCH}.whl}"
 SHIBOKEN_WHEEL="${SHIBOKEN_WHEEL:-${WHEELS_DIR}/shiboken6-${PYSIDE_VERSION}-${PYSIDE_VERSION}-${WHEEL_PY_TAG}-${WHEEL_PY_TAG}-${WHEEL_ARCH}.whl}"
 
 QT_PY_BASE_URL="https://download.qt.io/official_releases/QtForPython"
 
 APP_VERSION="$(python3 -c "import re, pathlib; m = re.search(r\"__version__\s*=\s*'([^']+)'\", pathlib.Path('${ROOT_DIR}/paperify/__init__.py').read_text()); print(m.group(1))")"
-echo "==> Building Paperify Android APK v${APP_VERSION} (PySide6 ${PYSIDE_VERSION}, ${WHEEL_ARCH})"
+echo "==> Building Paperify Android APK v${APP_VERSION} (${ANDROID_ABI} / ${WHEEL_ARCH}, PySide6 ${PYSIDE_VERSION})"
 
 mkdir -p "${DIST_DIR}" "${WHEELS_DIR}"
 
@@ -39,8 +65,17 @@ download_if_missing() {
     fi
 }
 
-download_if_missing "${QT_PY_BASE_URL}/pyside6/$(basename "${PYSIDE_WHEEL}")" "${PYSIDE_WHEEL}"
-download_if_missing "${QT_PY_BASE_URL}/shiboken6/$(basename "${SHIBOKEN_WHEEL}")" "${SHIBOKEN_WHEEL}"
+if [[ "${HAS_PREBUILT_WHEELS}" == "1" ]]; then
+    download_if_missing "${QT_PY_BASE_URL}/pyside6/$(basename "${PYSIDE_WHEEL}")" "${PYSIDE_WHEEL}"
+    download_if_missing "${QT_PY_BASE_URL}/shiboken6/$(basename "${SHIBOKEN_WHEEL}")" "${SHIBOKEN_WHEEL}"
+elif [[ ! -f "${PYSIDE_WHEEL}" || ! -f "${SHIBOKEN_WHEEL}" ]]; then
+    echo "==> No prebuilt Qt for Python wheels for ${WHEEL_ARCH}; cross-compiling via build-android-wheels.sh"
+    PLAT_NAME="${PLAT_NAME}" \
+    PYSIDE_VERSION="${PYSIDE_VERSION}" \
+    WHEEL_PY_TAG="${WHEEL_PY_TAG}" \
+    ANDROID_WHEELS_DIR="${WHEELS_DIR}" \
+        "${SCRIPT_DIR}/build-android-wheels.sh"
+fi
 
 if [[ -z "${ANDROID_SDK_ROOT:-}" && -n "${ANDROID_HOME:-}" ]]; then
     ANDROID_SDK_ROOT="${ANDROID_HOME}"
@@ -102,13 +137,14 @@ if [[ ! -f "${STAGE_DIR}/buildozer.spec" ]]; then
     exit 1
 fi
 
-echo "==> Patching buildozer.spec for Paperify (fonts, sqlite3, icon, version, orientation)"
-python3 - "${STAGE_DIR}/buildozer.spec" "${APP_VERSION}" <<'PY'
+echo "==> Patching buildozer.spec for Paperify (${ANDROID_ABI}: fonts, sqlite3, icon, version, orientation)"
+python3 - "${STAGE_DIR}/buildozer.spec" "${APP_VERSION}" "${ANDROID_ABI}" <<'PY'
 import configparser, sys
 from pathlib import Path
 
 spec_path = Path(sys.argv[1])
 app_version = sys.argv[2]
+android_abi = sys.argv[3]
 
 cfg = configparser.ConfigParser(interpolation=None)
 cfg.optionxform = str
@@ -121,6 +157,7 @@ app['package.domain'] = 'org.paperify'
 app['version'] = app_version
 app['orientation'] = 'portrait, landscape'
 app['icon.filename'] = 'paperify/assets/icons/paperify.png'
+app['android.archs'] = android_abi
 
 # Ensure bundled Urdu Nastaleeq & Revue brand fonts + SVG icon are packaged
 exts = [e.strip() for e in app.get('source.include_exts', 'py,png,jpg,kv,atlas,qml,js').split(',') if e.strip()]
@@ -156,7 +193,7 @@ for key in ('title', 'package.name', 'package.domain', 'version', 'source.includ
     print(f'  {key} = {app.get(key, "")}')
 PY
 
-echo "==> Running buildozer android debug"
+echo "==> Running buildozer android debug (${ANDROID_ABI})"
 python3 -m buildozer -v android debug
 
 BUILT_APK="$(find "${STAGE_DIR}/bin" -maxdepth 1 -type f -name '*.apk' | sort | tail -n 1)"
@@ -165,22 +202,23 @@ if [[ -z "${BUILT_APK}" || ! -f "${BUILT_APK}" ]]; then
     exit 1
 fi
 
-OUT_APK="${DIST_DIR}/Paperify-android-arm64-v8a.apk"
+OUT_APK="${DIST_DIR}/Paperify-android-${ANDROID_ABI}.apk"
 cp -f "${BUILT_APK}" "${OUT_APK}"
 
 echo "==> Verifying APK contents: ${OUT_APK}"
-python3 - "${OUT_APK}" <<'PY'
+python3 - "${OUT_APK}" "${ANDROID_ABI}" <<'PY'
 import io, sys, tarfile, zipfile
 from pathlib import Path
 
 apk_path = Path(sys.argv[1])
+android_abi = sys.argv[2]
 assert apk_path.is_file() and apk_path.stat().st_size > 10_000_000, f'Unexpected APK size: {apk_path.stat().st_size}'
 
 with zipfile.ZipFile(apk_path) as zf:
     names = set(zf.namelist())
     assert 'AndroidManifest.xml' in names, 'Missing AndroidManifest.xml'
-    qt_libs = [n for n in names if 'libQt6Widgets' in n and n.endswith('.so')]
-    assert qt_libs, 'Missing libQt6Widgets shared library in APK'
+    qt_libs = [n for n in names if n.startswith(f'lib/{android_abi}/') and 'libQt6Widgets' in n and n.endswith('.so')]
+    assert qt_libs, f'Missing lib/{android_abi}/libQt6Widgets*.so in APK'
 
     # Inspect embedded python-for-android asset archive for fonts & Paperify package
     bundle_entries = set()
@@ -202,7 +240,7 @@ with zipfile.ZipFile(apk_path) as zf:
             f'Missing required asset {required} in APK'
         )
 
-print(f'Verified APK OK: {apk_path.name} ({apk_path.stat().st_size / (1024*1024):.1f} MiB)')
+print(f'Verified APK OK: {apk_path.name} ({android_abi}, {apk_path.stat().st_size / (1024*1024):.1f} MiB)')
 PY
 
 popd >/dev/null

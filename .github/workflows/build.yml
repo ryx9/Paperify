@@ -188,8 +188,24 @@ jobs:
           if-no-files-found: error
 
   build-android:
-    name: Build Android APK
+    name: Build Android APK (${{ matrix.abi }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - abi: arm64-v8a
+            wheel_arch: android_aarch64
+            needs_wheel_build: false
+          - abi: armeabi-v7a
+            wheel_arch: android_armv7a
+            needs_wheel_build: true
+          - abi: x86_64
+            wheel_arch: android_x86_64
+            needs_wheel_build: false
+          - abi: x86
+            wheel_arch: android_i686
+            needs_wheel_build: true
 
     steps:
       - uses: actions/checkout@v4
@@ -204,6 +220,14 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+
+      - name: Restore cached 32-bit Android PySide6 wheels
+        id: cache-wheels
+        if: matrix.needs_wheel_build
+        uses: actions/cache@v4
+        with:
+          path: Paperify/build/android-wheels
+          key: android-wheels-6.10.1-cp311-ndk27c-${{ matrix.abi }}-v1
 
       - name: Install Android SDK platform 35, build-tools, and NDK r27c
         run: |
@@ -260,6 +284,21 @@ jobs:
             zip \
             zlib1g-dev
 
+      - name: Install LLVM 18 & Qt host build dependencies for 32-bit wheel cross-compile
+        if: matrix.needs_wheel_build && steps.cache-wheels.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get install -y --no-install-recommends \
+            clang-18 \
+            libclang-18-dev \
+            libdbus-1-3 \
+            libegl1 \
+            libgl1-mesa-dev \
+            libxkbcommon-dev \
+            libxml2-dev \
+            libxslt1-dev \
+            llvm-18-dev
+          echo "LLVM_INSTALL_DIR=/usr/lib/llvm-18" >> "$GITHUB_ENV"
+
       - name: Install PySide6 Android deployment tools
         run: |
           python3 -m pip install --upgrade pip setuptools wheel
@@ -272,16 +311,19 @@ jobs:
             pkginfo \
             tqdm
 
-      - name: Build and verify Android APK
+      - name: Build and verify Android APK (${{ matrix.abi }})
+        env:
+          ANDROID_ABI: ${{ matrix.abi }}
+          WHEEL_ARCH: ${{ matrix.wheel_arch }}
         run: |
-          chmod +x Paperify/packaging/android/build-android-apk.sh
+          chmod +x Paperify/packaging/android/build-android-apk.sh Paperify/packaging/android/build-android-wheels.sh
           Paperify/packaging/android/build-android-apk.sh
 
-      - name: Upload Android APK artifact
+      - name: Upload Android APK artifact (${{ matrix.abi }})
         uses: actions/upload-artifact@v4
         with:
-          name: Paperify-android-arm64-v8a
-          path: Paperify/dist/Paperify-android-arm64-v8a.apk
+          name: Paperify-android-${{ matrix.abi }}
+          path: Paperify/dist/Paperify-android-${{ matrix.abi }}.apk
           if-no-files-found: error
 
   release:

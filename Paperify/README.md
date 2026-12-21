@@ -10,11 +10,11 @@ Download the package for your system from [GitHub Releases](../../releases) (che
 
 - **Debian / Ubuntu (`.deb`)**:
   ```sh
-  sudo apt install ./paperify_1.2.0_amd64.deb
+  sudo apt install ./paperify_1.2.1_amd64.deb
   ```
 - **Fedora / RHEL / openSUSE (`.rpm`)**:
   ```sh
-  sudo dnf install ./paperify-1.2.0-1.x86_64.rpm
+  sudo dnf install ./paperify-1.2.1-1.x86_64.rpm
   ```
 - **Portable AppImage** (`Paperify-linux-x86_64.AppImage`):
   ```sh
@@ -34,9 +34,14 @@ Download the package for your system from [GitHub Releases](../../releases) (che
 - **Windows Installer (recommended)**: Download and run `Paperify-windows-x86_64-setup.exe` for Start Menu / Desktop shortcuts and clean uninstall support (installs per-user by default, with an option to install for all users).
 - **Portable executable**: Download `Paperify.exe` and run it directly without installing.
 
-### Android
+### Android (Android 9.0+ / API 28+)
 
-- **Android APK (`arm64-v8a`, Android 8.0+)**: Download `Paperify-android-arm64-v8a.apk` from GitHub Releases onto your Android phone or tablet and install it (enable *Install unknown apps* if prompted). Uses a touch-friendly 4-tab mobile layout (**Outline**, **Details**, **Question**, **Paper**) with local SQLite storage and offline A4 PDF export.
+Pick the APK matching your Android device architecture from GitHub Releases and install it (enable *Install unknown apps* if prompted). Uses a touch-friendly 4-tab mobile layout (**Outline**, **Details**, **Question**, **Paper**) with local SQLite storage and offline A4 PDF export:
+
+- **Modern 64-bit ARM phones & tablets (recommended for most devices)**: `Paperify-android-arm64-v8a.apk`
+- **Older / budget 32-bit ARM phones & tablets**: `Paperify-android-armeabi-v7a.apk`
+- **64-bit Intel/AMD Android tablets, Chromebooks, Waydroid, WSA & emulators**: `Paperify-android-x86_64.apk`
+- **Older 32-bit Intel Android tablets & emulators**: `Paperify-android-x86.apk`
 
 ### From source (Python 3.12+)
 
@@ -50,7 +55,7 @@ Or install into a Python environment with `pip install .` (or `uv tool install .
 
 ## Downloads and releases
 
-Every push to `main` builds and verifies Windows (`Paperify-windows-x86_64-setup.exe`, `Paperify.exe`), Linux (`Paperify-linux-x86_64.AppImage`, `.deb`, `.rpm`, and `.tar.gz`), and Android (`Paperify-android-arm64-v8a.apk`) packages in GitHub Actions. To publish a release, create and push a version tag such as `v1.2.0`; the workflow attaches all platform packages and `SHA256SUMS.txt` to the matching GitHub Release with generated notes.
+Every push to `main` builds and verifies Windows (`Paperify-windows-x86_64-setup.exe`, `Paperify.exe`), Linux (`Paperify-linux-x86_64.AppImage`, `.deb`, `.rpm`, and `.tar.gz`), and Android (`Paperify-android-arm64-v8a.apk`, `Paperify-android-armeabi-v7a.apk`, `Paperify-android-x86_64.apk`, and `Paperify-android-x86.apk`) packages in GitHub Actions. To publish a release, create and push a version tag such as `v1.2.1`; the workflow attaches all platform packages and `SHA256SUMS.txt` to the matching GitHub Release with generated notes.
 
 ## Saving and reopening papers
 
