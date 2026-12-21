@@ -32,7 +32,24 @@ jobs:
       - name: Set up uv
         uses: astral-sh/setup-uv@v5
 
-      - name: Install Linux Qt and WebEngine runtime dependencies
+      - name: Resolve package version
+        id: version
+        shell: python
+        run: |
+          import os, re, pathlib
+          ref = os.environ.get('GITHUB_REF', '')
+          ref_name = os.environ.get('GITHUB_REF_NAME', '')
+          if ref.startswith('refs/tags/v'):
+              ver = ref_name.lstrip('v')
+          else:
+              text = pathlib.Path('Paperify/pyproject.toml').read_text(encoding='utf-8')
+              m = re.search(r'^version\s*=\s*"([^"]+)"', text, re.MULTILINE)
+              ver = m.group(1) if m else '1.1.0'
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as f:
+              f.write(f'value={ver}\n')
+          print(f'Resolved package version: {ver}')
+
+      - name: Install Linux Qt, WebEngine, and packaging dependencies
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
@@ -43,6 +60,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             "$ASOUND_PKG" \
             desktop-file-utils \
+            rpm \
             libdbus-1-3 \
             libegl1 \
             libgbm1 \
@@ -84,25 +102,77 @@ jobs:
       - name: Build application bundle
         run: uv run --project Paperify --group packaging pyinstaller --noconfirm --clean Paperify/paperify.spec
 
-      - name: Build and verify Linux packages (AppImage and tarball)
+      - name: Verify Windows executable and build installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          PKG_VERSION: ${{ steps.version.outputs.value }}
+        run: |
+          $env:QT_QPA_PLATFORM = 'offscreen'
+          $proc = Start-Process -FilePath (Resolve-Path 'dist\Paperify.exe') -ArgumentList '--check' -Wait -PassThru -NoNewWindow
+          if ($proc.ExitCode -ne 0) {
+            throw "Paperify.exe --check failed with exit code $($proc.ExitCode)"
+          }
+
+          $iscc = Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
+          if (-not $iscc -and (Test-Path 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe')) {
+            $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
+          }
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
+          }
+
+          $distDir = (Resolve-Path 'dist').Path
+          & $iscc "/DAppVersion=$env:PKG_VERSION" "/DDistDir=$distDir" 'Paperify\packaging\windows\paperify.iss'
+          if ($LASTEXITCODE -ne 0) {
+            throw "ISCC failed with exit code $LASTEXITCODE"
+          }
+          if (-not (Test-Path 'dist\Paperify-windows-x86_64-setup.exe')) {
+            throw 'Expected installer dist\Paperify-windows-x86_64-setup.exe was not created'
+          }
+          Get-Item 'dist\Paperify.exe', 'dist\Paperify-windows-x86_64-setup.exe'
+
+      - name: Build and verify Linux packages (AppImage, .deb, .rpm, and tarball)
         if: runner.os == 'Linux'
+        env:
+          PKG_VERSION: ${{ steps.version.outputs.value }}
         run: |
           QT_QPA_PLATFORM=offscreen ./dist/Paperify/Paperify --check
+          ./dist/Paperify/Paperify --version
           curl -fsSL -o /tmp/appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
           chmod +x /tmp/appimagetool
-          APPIMAGETOOL=/tmp/appimagetool Paperify/packaging/linux/build-linux-packages.sh dist
+          APPIMAGETOOL=/tmp/appimagetool Paperify/packaging/linux/build-linux-packages.sh dist "$PKG_VERSION"
+
+          # Verify AppImage
           QT_QPA_PLATFORM=offscreen ./dist/Paperify-linux-x86_64.AppImage --appimage-extract-and-run --check
+          ./dist/Paperify-linux-x86_64.AppImage --appimage-extract-and-run --version
+
+          # Verify .deb installation and execution
+          sudo apt-get install -y "./dist/paperify_${PKG_VERSION}_amd64.deb"
+          QT_QPA_PLATFORM=offscreen /usr/bin/paperify --check
+          /usr/bin/paperify --version
+          sudo apt-get remove -y paperify
+
+          # Verify .rpm metadata and payload
+          rpm -qp --info "./dist/paperify-${PKG_VERSION}-1.x86_64.rpm"
+          rpm -qpl "./dist/paperify-${PKG_VERSION}-1.x86_64.rpm" | grep -q '^/usr/bin/paperify$'
+          rpm -qpl "./dist/paperify-${PKG_VERSION}-1.x86_64.rpm" | grep -q '^/usr/share/applications/paperify.desktop$'
+
+          # Verify tarball user install
           mkdir -p "$RUNNER_TEMP/tar-verify" "$RUNNER_TEMP/fakehome"
           tar -xzf dist/Paperify-linux-x86_64.tar.gz -C "$RUNNER_TEMP/tar-verify"
           env -u XDG_DATA_HOME HOME="$RUNNER_TEMP/fakehome" "$RUNNER_TEMP/tar-verify/Paperify-linux-x86_64/install.sh"
           QT_QPA_PLATFORM=offscreen env -u XDG_DATA_HOME HOME="$RUNNER_TEMP/fakehome" "$RUNNER_TEMP/fakehome/.local/bin/paperify" --check
 
-      - name: Upload Windows artifact
+      - name: Upload Windows artifacts
         if: runner.os == 'Windows'
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}
-          path: dist/Paperify.exe
+          path: |
+            dist/Paperify.exe
+            dist/Paperify-windows-x86_64-setup.exe
           if-no-files-found: error
 
       - name: Upload Linux artifacts
@@ -112,6 +182,8 @@ jobs:
           name: ${{ matrix.artifact }}
           path: |
             dist/Paperify-linux-x86_64.AppImage
+            dist/paperify_*_amd64.deb
+            dist/paperify-*.x86_64.rpm
             dist/Paperify-linux-x86_64.tar.gz
           if-no-files-found: error
 
@@ -129,14 +201,20 @@ jobs:
         with:
           path: release-assets
 
+      - name: Prepare release assets and SHA256SUMS
+        run: |
+          mkdir -p release-upload
+          find release-assets -type f -exec cp -f {} release-upload/ \;
+          (cd release-upload && sha256sum * > SHA256SUMS.txt)
+          ls -lh release-upload
+          cat release-upload/SHA256SUMS.txt
+
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
         run: >-
           gh release create "${{ github.ref_name }}"
-          release-assets/Paperify-windows-x86_64/Paperify.exe
-          release-assets/Paperify-linux-x86_64/Paperify-linux-x86_64.AppImage
-          release-assets/Paperify-linux-x86_64/Paperify-linux-x86_64.tar.gz
+          release-upload/*
           --repo "${{ github.repository }}"
           --title "Paperify ${{ github.ref_name }}"
           --generate-notes

@@ -4,16 +4,24 @@ Paperify is an offline desktop test builder. Create tests with sections, reorder
 
 ## Install and run
 
-### Linux (prebuilt packages)
+Download the package for your system from [GitHub Releases](../../releases) (checksums are provided in `SHA256SUMS.txt`):
 
-Download either Linux artifact from [GitHub Releases](../../releases):
+### Linux
 
+- **Debian / Ubuntu (`.deb`)**:
+  ```sh
+  sudo apt install ./paperify_1.1.0_amd64.deb
+  ```
+- **Fedora / RHEL / openSUSE (`.rpm`)**:
+  ```sh
+  sudo dnf install ./paperify-1.1.0-1.x86_64.rpm
+  ```
 - **Portable AppImage** (`Paperify-linux-x86_64.AppImage`):
   ```sh
   chmod +x Paperify-linux-x86_64.AppImage
   ./Paperify-linux-x86_64.AppImage
   ```
-- **Tarball installer** (`Paperify-linux-x86_64.tar.gz`) — installs the `paperify` command and adds **Paperify** to your desktop application menu:
+- **Tarball installer** (`Paperify-linux-x86_64.tar.gz`) — installs the `paperify` command and adds **Paperify** to your desktop application menu on any distro:
   ```sh
   tar -xzf Paperify-linux-x86_64.tar.gz
   cd Paperify-linux-x86_64
@@ -23,7 +31,8 @@ Download either Linux artifact from [GitHub Releases](../../releases):
 
 ### Windows
 
-Download `Paperify.exe` from [GitHub Releases](../../releases) and run it directly.
+- **Windows Installer (recommended)**: Download and run `Paperify-windows-x86_64-setup.exe` for Start Menu / Desktop shortcuts and clean uninstall support (installs per-user by default, with an option to install for all users).
+- **Portable executable**: Download `Paperify.exe` and run it directly without installing.
 
 ### From source (Python 3.12+)
 
@@ -37,7 +46,7 @@ Or install into a Python environment with `pip install .` (or `uv tool install .
 
 ## Downloads and releases
 
-Every push to `main` builds Windows (`Paperify.exe`) and Linux (`Paperify-linux-x86_64.AppImage` and `Paperify-linux-x86_64.tar.gz`) artifacts in GitHub Actions. To publish a release, create and push a version tag such as `v1.0.2`; the workflow attaches all platform packages to the matching GitHub Release with generated notes.
+Every push to `main` builds and verifies Windows (`Paperify-windows-x86_64-setup.exe`, `Paperify.exe`) and Linux (`Paperify-linux-x86_64.AppImage`, `.deb`, `.rpm`, and `.tar.gz`) packages in GitHub Actions. To publish a release, create and push a version tag such as `v1.1.0`; the workflow attaches all platform packages and `SHA256SUMS.txt` to the matching GitHub Release with generated notes.
 
 ## Saving and reopening papers
 
@@ -49,12 +58,12 @@ Select **School name and logo** in **Paper details** to save your school name an
 
 ## Build a test
 
-1. Enter the details on the **Paper details** tab and add a section using the outline. Double-click a section to edit it.
-2. Choose a section and question type, enter a prompt, and add options, matching columns, or an image where needed. Click **Add question**; double-click a saved question to edit it and click **Update question** to apply changes.
+1. Enter the details on the **Paper details** tab and add a section using **+ Section** in the outline. Use **+ Subsection** (or pick a **Parent section** in the section dialog) to nest sections arbitrarily deep—ideal for combined multi-subject papers (e.g., *Subject → Section → Subsection*). Top-level parent sections or sections marked **Subject / major part banner** render with a shaded subject header and automatically sum marks from their subsections, and can optionally start on a new page. Double-click a section to edit or reparent it.
+2. Choose a section or subsection and question type, enter a prompt, and add options, matching columns, or an image where needed. Click **Add question**; double-click a saved question to edit it and click **Update question** to apply changes.
 3. Choose lines, four-line English handwriting guides, a blank space, or a drawing box for the answer area. The size controls how many units are printed. Disable **Include answer space** for questions-only output.
-4. Drag questions within or between sections, or drag sections to reorder them. Open **Paper editor** to see the saved paper, then export a PDF. The preview refreshes when opened; the PDF adds a running header, page numbers, and pagination.
+4. Drag questions within or between sections/subsections, or drag sections to reorder, nest, or unnest them. Open **Paper editor** to see the saved paper, then export a PDF. The preview refreshes when opened; the PDF adds a running header, page numbers, and pagination.
 
-The equation editor uses bundled MathLive for visual LaTeX editing. It supports fractions, roots, exponents, matrices, functions, symbols, and its built-in virtual maths keyboard. The general-purpose prompts cover fill-in, true/false, picture prompts, sentence completion, handwriting, drawing, counting, ordering, and circle/tick activities. Attach a picture to any question. For a clock, enter a time such as `03:30` to print hands, or leave it empty for a blank clock. Text fields accept Urdu and mixed English/Urdu; the interface and PDF use bundled `paperify/assets/fonts/JameelNooriNastaleeq.ttf` for Urdu shaping. Use an Urdu keyboard/input method for entry.
+The equation editor uses bundled MathLive for visual LaTeX editing. It supports fractions, roots, exponents, matrices, functions, symbols, and its built-in virtual maths keyboard. The general-purpose prompts cover fill-in, true/false, picture prompts, sentence completion, handwriting, drawing, counting, ordering, circle/tick activities, words/sentences worksheets, and comprehension passages with sub-questions. Attach a picture to any question. For a clock, enter a time such as `03:30` to print hands, or leave it empty for a blank clock. Text fields accept Urdu and mixed English/Urdu; the interface and PDF use bundled `paperify/assets/fonts/JameelNooriNastaleeq.ttf` for Urdu shaping. Use an Urdu keyboard/input method for entry.
 
 **File → Import CSV** imports files saved by the previous version, including metadata. The old CSV format cannot represent the newer question features, so SQLite is the primary storage. Question editor changes are applied when you click Add, Update, or Save; completed changes save automatically. PDFs contain the question paper, not an answer key.
 

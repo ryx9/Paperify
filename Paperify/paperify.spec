@@ -232,6 +232,7 @@ if is_linux:
 pyz = PYZ(a.pure)
 
 if is_windows:
+    win_icon = os.path.join(spec_dir, 'paperify', 'assets', 'icons', 'paperify.ico')
     exe = EXE(
         pyz,
         a.scripts,
@@ -239,6 +240,7 @@ if is_windows:
         a.datas,
         [],
         name='Paperify',
+        icon=win_icon if os.path.exists(win_icon) else None,
         debug=False,
         bootloader_ignore_signals=False,
         strip=False,
