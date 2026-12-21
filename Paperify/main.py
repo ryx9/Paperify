@@ -1,6 +1,7 @@
 """Android and standalone entrypoint for Paperify."""
 import os
 import sys
+import traceback
 
 
 def main():
@@ -11,8 +12,13 @@ def main():
     ):
         os.environ['PAPERIFY_ANDROID'] = '1'
         os.environ['PAPERIFY_LOCK_BRANDING'] = '1'
-    from paperify.app import run
-    return run()
+    try:
+        from paperify.app import run
+        return run()
+    except Exception:
+        traceback.print_exc(file=sys.stderr)
+        sys.stderr.flush()
+        raise
 
 
 if __name__ == '__main__':
