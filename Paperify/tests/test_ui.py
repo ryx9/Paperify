@@ -795,5 +795,130 @@ class WorkflowTests(unittest.TestCase):
             finally:
                 mw.close()
 
+    def test_table_question_editor_round_trip_and_preview(self):
+        w = self.window
+        w.exam['sections'] = [{'name': 'Data Section', 'questions': []}]
+        w.rebuild()
+        w.kind.setCurrentText('Table')
+        w.text.setPlainText('Fill in the table:')
+        te = w.table_editor
+
+        # Add a row and a column
+        self.assertEqual(te.table.rowCount(), 3)
+        self.assertEqual(te.table.columnCount(), 3)
+        te.add_row_btn.click()
+        te.add_col_btn.click()
+        self.assertEqual(te.table.rowCount(), 4)
+        self.assertEqual(te.table.columnCount(), 4)
+
+        # Edit cell via quick cell editor bar
+        te.table.setCurrentCell(0, 0)
+        te.cell_input.setText('Property')
+        te.table.setCurrentCell(0, 1)
+        te.cell_input.setText('Formula')
+        te.table.setCurrentCell(1, 0)
+        te.cell_input.setText('Energy')
+        te.table.setCurrentCell(1, 1)
+        te.cell_input.setText(r'$E = mc^2$')
+
+        # Resize column width & row height and toggle styles
+        te.table.setCurrentCell(1, 1)
+        te.col_width_spin.setValue(40)
+        te.row_height_spin.setValue(62)
+        te.header_col_cb.setChecked(True)
+        te.zebra_cb.setChecked(True)
+        te.align_btns['center'].click()
+        te.borders_combo.setCurrentIndex(te.borders_combo.findData('horizontal'))
+        te.caption_input.setText('Physics Table')
+
+        self.assertTrue(w.save_question())
+        saved = w.exam['sections'][0]['questions'][0]
+        self.assertEqual(saved['type'], 'Table')
+        tdata = saved['table_data']
+        self.assertEqual(tdata['rows'], 4)
+        self.assertEqual(tdata['cols'], 4)
+        self.assertEqual(tdata['cells'][0][0]['text'], 'Property')
+        self.assertEqual(tdata['cells'][1][1]['text'], r'$E = mc^2$')
+        self.assertEqual(tdata['row_heights'][1], 62)
+        self.assertEqual(round(tdata['col_widths'][1]), 40)
+        self.assertEqual(tdata['align'][1], 'center')
+        self.assertEqual(tdata['borders'], 'horizontal')
+        self.assertTrue(tdata['header_col'])
+        self.assertTrue(tdata['zebra'])
+        self.assertEqual(tdata['caption'], 'Physics Table')
+
+        # Preview contains rendered table and equation
+        w.tabs.setCurrentIndex(2)
+        w.load_paper_part()
+        preview_plain = w.preview.toPlainText()
+        for expected in ('Fill in the table:', 'Property', 'Energy', 'Physics Table'):
+            self.assertIn(expected, preview_plain)
+        self.assertIn('Equation: E = mc^2', w.preview.toHtml())
+
+        # Re-open saved question for editing
+        w.tabs.setCurrentIndex(1)
+        sec_item = w.tree.topLevelItem(0)
+        q_item = sec_item.child(0)
+        w.tree.setCurrentItem(q_item)
+        w.select_item(q_item, 0)
+        self.assertEqual(w.kind.currentText(), 'Table')
+        self.assertEqual(w.table_editor.table.rowCount(), 4)
+        self.assertEqual(w.table_editor.table.columnCount(), 4)
+        self.assertEqual(w.table_editor.table.item(1, 0).text(), 'Energy')
+        self.assertEqual(w.table_editor.caption_input.text(), 'Physics Table')
+        w.clear_editor()
+
+    def test_android_mobile_export_dialog_and_table_responsive_width(self):
+        from paperify.mobile import MobileExportDialog
+
+        with patch.dict(os.environ, {'PAPERIFY_ANDROID': '1'}):
+            mobile_lib = Library(Path(self.tmp.name) / 'mobile_export.sqlite3')
+            with patch.object(main, 'Library', return_value=mobile_lib):
+                mw = main.App()
+            try:
+                mw.resize(360, 640)
+                mw.show()
+                QTest.qWait(20)
+                mw.exam['sections'] = [{'name': 'Section A', 'questions': []}]
+                mw.rebuild()
+                mw.kind.setCurrentText('Table')
+                QTest.qWait(20)
+                self.assertLessEqual(mw.minimumSizeHint().width(), 360)
+                mw.table_editor.table.setCurrentCell(0, 0)
+                mw.table_editor.cell_input.setText('Item')
+                self.assertTrue(mw.save_question())
+
+                # Export on Android uses MobileExportDialog, never QFileDialog.getSaveFileName
+                target_pdf = Path(self.tmp.name) / 'android_safe_export.pdf'
+                with patch('PySide6.QtWidgets.QFileDialog.getSaveFileName') as mock_dialog:
+                    dlg = MobileExportDialog(mw, mw.exam, include_answers=True)
+                    try:
+                        self.assertLessEqual(dlg.minimumWidth(), 360)
+                        dlg.show()
+                        dlg.run_export(target_path=target_pdf)
+                        QTest.qWait(10)
+                        self.assertTrue(target_pdf.is_file())
+                        self.assertTrue(target_pdf.read_bytes().startswith(b'%PDF'))
+                        self.assertIn('Saved successfully', dlg.status_label.text())
+                        self.assertTrue(dlg.open_btn.isVisible())
+                        self.assertTrue(dlg.copy_path_btn.isVisible())
+                        self.assertTrue(dlg.save_as_btn.isVisible())
+                        mock_dialog.assert_not_called()
+                    finally:
+                        dlg.close()
+
+                # Also verify mw.export() delegates to MobileExportDialog and never opens QFileDialog
+                with patch('PySide6.QtWidgets.QFileDialog.getSaveFileName') as mock_dialog, \
+                     patch.object(main, 'MobileExportDialog') as mock_dlg_cls:
+                    mock_dlg_cls.return_value.exec.return_value = 1
+                    mock_dlg_cls.return_value.answers_check.isChecked.return_value = True
+                    mw.export()
+                    mock_dlg_cls.assert_called_once()
+                    mock_dlg_cls.return_value.exec.assert_called_once()
+                    mock_dialog.assert_not_called()
+            finally:
+                mw.close()
+
+
 
 

@@ -233,16 +233,20 @@ class EquationDialog(QDialog):
                 btn = QPushButton(label)
                 btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
                 if mobile:
-                    btn.setMinimumHeight(42)
+                    btn.setMinimumHeight(44)
+                    btn.setStyleSheet(
+                        'background:#ffffff; border:1px solid #cbd5e1; border-radius:10px;'
+                        ' color:#0f2947; font-size:15px; font-weight:600; padding:4px;'
+                    )
                 btn.clicked.connect(lambda _=False, s=snippet: self.formula_input.insert(s))
                 keypad.addWidget(btn, idx // 4, idx % 4)
             body_layout.addLayout(keypad)
 
             self.preview_label = QLabel()
             self.preview_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            self.preview_label.setMinimumHeight(56)
+            self.preview_label.setMinimumHeight(64)
             self.preview_label.setWordWrap(True)
-            self.preview_label.setStyleSheet('background:#f8fafc; border:1px solid #cbd6e0; border-radius:6px; padding:6px;')
+            self.preview_label.setStyleSheet('background:#ffffff; border:1px solid #e2e8f0; border-radius:12px; padding:10px;')
             body_layout.addWidget(self.preview_label)
             body_layout.addStretch()
             scroll.setWidget(body)

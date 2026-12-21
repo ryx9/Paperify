@@ -4,7 +4,10 @@ import html
 import math
 import os
 import re
+import shutil
 import sys
+import tempfile
+import time
 from pathlib import Path
 from functools import lru_cache
 from PySide6.QtCore import Qt, QRectF, QBuffer, QIODevice, QSizeF, QUrl, QMarginsF, QFile
@@ -40,6 +43,36 @@ def read_file_bytes(path):
         finally:
             handle.close()
     return Path(path).read_bytes()
+
+
+def write_file_bytes(path, data):
+    """Write bytes to a local file atomically or to an Android SAF content:// URI in one shot."""
+    text = str(path)
+    if text.startswith('content://'):
+        handle = QFile(text)
+        if not handle.open(QIODevice.OpenModeFlag.WriteOnly | QIODevice.OpenModeFlag.Truncate):
+            raise OSError(f'Could not open destination for writing: {text}')
+        try:
+            written = handle.write(data)
+            if written != len(data):
+                raise OSError(f'Incomplete write to destination ({written} of {len(data)} bytes)')
+            handle.flush()
+        finally:
+            handle.close()
+        return
+    dest = Path(path)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix='.paperify_', suffix='.tmp', dir=str(dest.parent))
+    try:
+        with os.fdopen(fd, 'wb') as stream:
+            stream.write(data)
+        shutil.move(tmp_name, str(dest))
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
 
 
 
@@ -380,6 +413,165 @@ def activity_grid_html(grid, resources):
             parts.append(f'<td width="{cell_width}%"></td>')
         parts.append('</tr>')
     parts.append('</table>')
+    return ''.join(parts)
+
+
+def default_table_data(rows=3, cols=3):
+    """Return a clean default payload for a resizable editable Table question."""
+    rows = max(1, min(30, int(rows)))
+    cols = max(1, min(10, int(cols)))
+    equal_w = round(100.0 / cols, 2)
+    col_widths = [equal_w] * cols
+    col_widths[-1] = round(100.0 - sum(col_widths[:-1]), 2)
+    return {
+        'rows': rows,
+        'cols': cols,
+        'header_row': True,
+        'header_col': False,
+        'borders': 'grid',
+        'zebra': False,
+        'caption': '',
+        'col_widths': col_widths,
+        'row_heights': [38] + [40] * (rows - 1),
+        'align': ['left'] * cols,
+        'cells': [
+            [{'text': '', 'html': '', 'align': ''} for _ in range(cols)]
+            for _ in range(rows)
+        ],
+    }
+
+
+def _normalise_col_widths(widths, cols):
+    vals = []
+    for i in range(cols):
+        try:
+            v = float(widths[i]) if i < len(widths) else 0.0
+        except (TypeError, ValueError):
+            v = 0.0
+        vals.append(max(4.0, v) if v > 0 else 0.0)
+    if sum(vals) <= 0:
+        vals = [100.0 / cols] * cols
+    else:
+        missing = [i for i, v in enumerate(vals) if v <= 0]
+        if missing:
+            avg = max(8.0, sum(vals) / max(1, cols - len(missing)))
+            for i in missing:
+                vals[i] = avg
+    total = sum(vals)
+    scaled = [round(v * 100.0 / total, 2) for v in vals]
+    scaled[-1] = round(max(1.0, 100.0 - sum(scaled[:-1])), 2)
+    return scaled
+
+
+def table_question_html(table_data, content_width=680, resources=None):
+    """Render a resizable, styled, editable Table question for preview and PDF export."""
+    if not isinstance(table_data, dict):
+        return ''
+    raw_cells = table_data.get('cells') or []
+    rows = max(len(raw_cells), int(table_data.get('rows') or 0))
+    cols = max(
+        (len(row) for row in raw_cells if isinstance(row, list)),
+        default=int(table_data.get('cols') or 0),
+    )
+    cols = max(cols, int(table_data.get('cols') or 0))
+    if rows <= 0 or cols <= 0:
+        return ''
+    rows = min(30, rows)
+    cols = min(10, cols)
+
+    header_row = bool(table_data.get('header_row', True))
+    header_col = bool(table_data.get('header_col', False))
+    zebra = bool(table_data.get('zebra', False))
+    border_style = str(table_data.get('borders') or 'grid')
+    if border_style not in ('grid', 'horizontal', 'outer', 'none'):
+        border_style = 'grid'
+
+    col_widths = _normalise_col_widths(table_data.get('col_widths') or [], cols)
+    raw_heights = list(table_data.get('row_heights') or [])
+    col_aligns = list(table_data.get('align') or [])
+
+    parts = [
+        '<table width="100%" cellspacing="0" cellpadding="0" '
+        'style="border-collapse:collapse; margin-top:6px; margin-bottom:6px">'
+    ]
+    for r in range(rows):
+        row_data = raw_cells[r] if r < len(raw_cells) and isinstance(raw_cells[r], list) else []
+        try:
+            row_h = max(24, min(260, int(raw_heights[r]))) if r < len(raw_heights) else 38
+        except (TypeError, ValueError):
+            row_h = 38
+        # Qt's QTextDocument ignores CSS height on <td> for empty rows, so translate
+        # target row height into vertical padding + HTML height attribute so resized
+        # rows visibly hold their height in both preview and PDF export.
+        pad_v = max(5, min(90, round((row_h - 20) / 2)))
+        parts.append('<tr>')
+        for c in range(cols):
+            cell_raw = row_data[c] if c < len(row_data) else ''
+            if isinstance(cell_raw, dict):
+                plain = str(cell_raw.get('text') or '')
+                rich = str(cell_raw.get('html') or '')
+                cell_align = str(cell_raw.get('align') or '')
+            else:
+                plain = str(cell_raw or '')
+                rich = ''
+                cell_align = ''
+            align = cell_align or (str(col_aligns[c]) if c < len(col_aligns) else 'left')
+            if align not in ('left', 'center', 'right'):
+                align = 'left'
+
+            has_rich = bool(rich.strip()) and ('<img' in rich.lower() or bool(_strip_html_tags(rich).strip()))
+            if has_rich:
+                inner_html = render_inline_latex(_extract_inline_fragment(rich), resources)
+            elif plain.strip():
+                inner_html = render_inline_latex(esc(plain), resources)
+            else:
+                inner_html = '&nbsp;'
+
+            visible_sample = _strip_html_tags(inner_html).strip() or plain
+            cell_dir = direction(visible_sample)
+
+            is_hdr_r = header_row and r == 0
+            is_hdr_c = header_col and c == 0
+            styles = [f'padding:{pad_v}px 7px']
+            if border_style == 'grid':
+                b_bottom = '2px solid #6b859c' if is_hdr_r else '1px solid #96a8b7'
+                styles.append(f'border-top:1px solid #96a8b7; border-right:1px solid #96a8b7; border-left:1px solid #96a8b7; border-bottom:{b_bottom}')
+            elif border_style == 'horizontal':
+                b_top = '2px solid #123d6d' if r == 0 else '1px solid #c5d2dc'
+                b_bottom = '2px solid #6b859c' if is_hdr_r else ('2px solid #8ba0b1' if r == rows - 1 else '1px solid #c5d2dc')
+                styles.append(f'border-top:{b_top}; border-bottom:{b_bottom}; border-left:0; border-right:0')
+            elif border_style == 'outer':
+                bt = '1px solid #8ba0b1' if r == 0 else '0'
+                bb = '1px solid #8ba0b1' if r == rows - 1 else ('1px solid #b9c8d5' if is_hdr_r else '0')
+                bl = '1px solid #8ba0b1' if c == 0 else '0'
+                br = '1px solid #8ba0b1' if c == cols - 1 else '0'
+                styles.append(f'border-top:{bt}; border-bottom:{bb}; border-left:{bl}; border-right:{br}')
+            else:
+                styles.append('border:0')
+
+            bg = ''
+            if is_hdr_r:
+                bg = ' bgcolor="#e7eef6"'
+                styles.append('color:#123d6d; font-weight:bold')
+            elif is_hdr_c:
+                bg = ' bgcolor="#f1f5f9"'
+                styles.append('color:#17222c; font-weight:bold')
+            elif zebra and ((r - (1 if header_row else 0)) % 2 == 1):
+                bg = ' bgcolor="#f8fafc"'
+
+            width_attr = f'{col_widths[c]:g}%'
+            text_html = f'<b>{inner_html}</b>' if (is_hdr_r or is_hdr_c) and inner_html != '&nbsp;' else inner_html
+            parts.append(
+                f'<td width="{width_attr}" height="{row_h}" valign="middle" align="{align}"{bg} '
+                f'style="{"; ".join(styles)}">'
+                f'<p dir="{cell_dir}" style="margin:0; text-align:{align}">{text_html}</p>'
+                f'</td>'
+            )
+        parts.append('</tr>')
+    parts.append('</table>')
+    caption = str(table_data.get('caption') or '').strip()
+    if caption:
+        parts.append(f'<p dir="{direction(caption)}" style="color:#52667a; font-size:9pt; margin:2px 0 6px"><i>{esc(caption)}</i></p>')
     return ''.join(parts)
 
 
@@ -879,6 +1071,8 @@ def make_document(exam, answers=True, content_width=680, portable=False):
                 parts.append(comprehension_html(q, doc.defaultFont(), content_width, answers, resources))
             elif typ == 'Multi-column activity':
                 parts.append(activity_grid_html(q.get('activity_grid'), resources))
+            elif typ == 'Table':
+                parts.append(table_question_html(q.get('table_data'), content_width, resources))
             elif typ == 'Match Columns':
                 left, right = list(q.get('col_a', [])), list(q.get('col_b', []))
                 left_html, right_html = list(q.get('col_a_html') or []), list(q.get('col_b_html') or [])
@@ -928,8 +1122,12 @@ def keep_questions_together(doc, page_height):
     """Move questions starting near a page bottom when their content continues.
 
     Very long questions can still span pages. The conservative threshold avoids
-    forcing most of a page of blank space before a long answer.
+    forcing most of a page of blank space before a long answer. Bounded passes
+    and a wall-clock guard prevent sluggish pagination on mobile devices.
     """
+    if page_height <= 10 or doc.pageCount() <= 1:
+        return
+
     def block_anchor_prefix(blk, prefix):
         it = blk.begin()
         while not it.atEnd():
@@ -939,17 +1137,30 @@ def keep_questions_together(doc, page_height):
             it += 1
         return False
 
-    for _ in range(500):
-        layout = doc.documentLayout(); layout.documentSize()
+    mobile = is_android()
+    max_passes = 35 if mobile else 120
+    deadline = time.monotonic() + (3.5 if mobile else 15.0)
+    moved_positions = set()
+
+    for _ in range(max_passes):
+        if time.monotonic() > deadline:
+            break
+        layout = doc.documentLayout()
+        layout.documentSize()
         starts = []
         block = doc.begin()
         while block.isValid():
             if block_anchor_prefix(block, 'question-'):
                 starts.append((block, layout.blockBoundingRect(block).top()))
             block = block.next()
+        if not starts:
+            break
         changed = False
         for i in range(len(starts)):
             block, y = starts[i]
+            pos = block.position()
+            if pos in moved_positions:
+                continue
             limit = starts[i + 1][0] if i + 1 < len(starts) else None
             last = block
             nxt = block.next()
@@ -966,84 +1177,111 @@ def keep_questions_together(doc, page_height):
                 fmt = block.blockFormat()
                 if not (fmt.pageBreakPolicy() & QTextFormat.PageBreakFlag.PageBreak_AlwaysBefore):
                     fmt.setPageBreakPolicy(fmt.pageBreakPolicy() | QTextFormat.PageBreakFlag.PageBreak_AlwaysBefore)
-                    cursor = QTextCursor(block); cursor.setBlockFormat(fmt); changed = True
+                    cursor = QTextCursor(block)
+                    cursor.setBlockFormat(fmt)
+                    moved_positions.add(pos)
+                    changed = True
                     break
-        if not changed: break
+        if not changed:
+            break
 
 
 def export_pdf(exam, path, answers=True):
-    """Render A4 pages with reserved running headers and numbered footers."""
+    """Render A4 pages with reserved running headers and numbered footers.
+
+    Always writes through a seekable local temp file first so QPdfWriter never
+    blocks or stalls on Android SAF content:// streams.
+    """
     target = str(path)
-    qfile = None
-    if target.startswith('content://'):
-        qfile = QFile(target)
-        if not qfile.open(QIODevice.OpenModeFlag.WriteOnly):
-            raise OSError(f'Could not create PDF: {target}')
-        writer = QPdfWriter(qfile)
-    else:
-        writer = QPdfWriter(target)
-    writer.setResolution(96)
-    writer.setPageSize(QPageSize(QPageSize.PageSizeId.A4))
-    writer.setPageMargins(QMarginsF(15, 15, 15, 15), QPageLayout.Unit.Millimeter)
-    width, height = writer.width(), writer.height()
-    header_height, footer_height = 28, 36
-    body_height = height - header_height - footer_height
-    doc = make_document(exam, answers, width)
-    doc.setPageSize(QSizeF(width, body_height))
-    keep_questions_together(doc, body_height)
-    page_count = max(1, doc.pageCount())
-    painter = QPainter()
-    if not painter.begin(writer):
-        if qfile is not None:
-            qfile.close()
-        raise OSError(f'Could not create PDF: {path}')
+    tmp_dir = None
+    if not target.startswith('content://'):
+        parent = Path(target).parent
+        try:
+            parent.mkdir(parents=True, exist_ok=True)
+            tmp_dir = str(parent)
+        except OSError:
+            tmp_dir = None
+    fd, tmp_pdf = tempfile.mkstemp(prefix='.paperify_export_', suffix='.pdf', dir=tmp_dir)
+    os.close(fd)
     try:
-        locked = is_branding_locked()
-        label_font = QFont(register_urdu_font(), 9)
-        metrics = QFontMetrics(label_font)
-        school_raw = FIXED_SCHOOL_NAME if locked else (exam.get('school') or 'Question paper')
-        school = ' '.join(str(school_raw).split())
-        title = ' '.join(str(exam.get('test') or '').split())
-        school = metrics.elidedText(school, Qt.TextElideMode.ElideRight, int(width * .44))
-        title = metrics.elidedText(title, Qt.TextElideMode.ElideRight, int(width * .44))
-        context = QAbstractTextDocumentLayout.PaintContext()
-        edits = exam.get('paper_edits', {})
-        header = running_document(exam, 'header') if ('header' in edits and not locked) else None
-        footer = running_document(exam, 'footer') if 'footer' in edits else None
-        for page in range(page_count):
-            if page and not writer.newPage():
-                raise OSError('Could not create a new PDF page')
-            painter.save()
-            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-            blue = QColor('#143c79'); gold = QColor('#efc52d')
-            painter.setPen(Qt.PenStyle.NoPen)
-            if page and header:
-                draw_running_document(painter, header, QRectF(0, 0, width, header_height), page + 1, page_count)
-            elif page:
-                painter.fillRect(QRectF(0, 0, width, 1), blue)
-                painter.fillRect(QRectF(0, 0, 46, 2), gold)
-                painter.setFont(label_font); painter.setPen(blue)
-                painter.drawText(QRectF(0, 10, width * .44, 22), int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter), school)
-                painter.drawText(QRectF(width * .56, 10, width * .44, 22), int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter), title)
-            if footer:
-                draw_running_document(painter, footer, QRectF(0, height - footer_height, width, footer_height), page + 1, page_count)
-            else:
-                footer_label = ' - '.join(str(exam.get(key) or '').strip() for key in ('subject', 'class') if str(exam.get(key) or '').strip())
-                footer_label = metrics.elidedText(footer_label, Qt.TextElideMode.ElideRight, int(width * .65))
-                painter.setPen(QPen(blue, 1)); painter.drawLine(0, height - 27, width, height - 27)
-                painter.setPen(Qt.PenStyle.NoPen); painter.setBrush(gold); painter.drawRect(QRectF(0, height - 28, 50, 3))
-                painter.setFont(label_font); painter.setPen(blue)
-                painter.drawText(QRectF(0, height - 23, width * .68, 20), int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter), footer_label)
-                painter.drawText(QRectF(width * .68, height - 23, width * .32, 20), int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter), f'Page {page + 1} of {page_count}')
-            painter.restore()
-            painter.save()
-            body_top = header_height if page else 0
-            painter.setClipRect(QRectF(0, body_top, width, body_height))
-            painter.translate(0, body_top - page * body_height)
-            context.clip = QRectF(0, page * body_height, width, body_height)
-            doc.documentLayout().draw(painter, context)
-            painter.restore()
+        writer = QPdfWriter(tmp_pdf)
+        writer.setResolution(96)
+        writer.setPageSize(QPageSize(QPageSize.PageSizeId.A4))
+        writer.setPageMargins(QMarginsF(15, 15, 15, 15), QPageLayout.Unit.Millimeter)
+        width = max(200, writer.width())
+        height = max(300, writer.height())
+        header_height, footer_height = 28, 36
+        body_height = max(200, height - header_height - footer_height)
+        doc = make_document(exam, answers, width)
+        doc.setPageSize(QSizeF(width, body_height))
+        keep_questions_together(doc, body_height)
+        page_count = max(1, min(500, doc.pageCount()))
+        painter = QPainter()
+        if not painter.begin(writer):
+            raise OSError(f'Could not create PDF: {path}')
+        try:
+            locked = is_branding_locked()
+            label_font = QFont(register_urdu_font(), 9)
+            metrics = QFontMetrics(label_font)
+            school_raw = FIXED_SCHOOL_NAME if locked else (exam.get('school') or 'Question paper')
+            school = ' '.join(str(school_raw).split())
+            title = ' '.join(str(exam.get('test') or '').split())
+            school = metrics.elidedText(school, Qt.TextElideMode.ElideRight, int(width * .44))
+            title = metrics.elidedText(title, Qt.TextElideMode.ElideRight, int(width * .44))
+            context = QAbstractTextDocumentLayout.PaintContext()
+            edits = exam.get('paper_edits', {})
+            header = running_document(exam, 'header') if ('header' in edits and not locked) else None
+            footer = running_document(exam, 'footer') if 'footer' in edits else None
+            for page in range(page_count):
+                if page and not writer.newPage():
+                    raise OSError('Could not create a new PDF page')
+                painter.save()
+                painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+                blue = QColor('#143c79'); gold = QColor('#efc52d')
+                painter.setPen(Qt.PenStyle.NoPen)
+                if page and header:
+                    draw_running_document(painter, header, QRectF(0, 0, width, header_height), page + 1, page_count)
+                elif page:
+                    painter.fillRect(QRectF(0, 0, width, 1), blue)
+                    painter.fillRect(QRectF(0, 0, 46, 2), gold)
+                    painter.setFont(label_font); painter.setPen(blue)
+                    painter.drawText(QRectF(0, 10, width * .44, 22), int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter), school)
+                    painter.drawText(QRectF(width * .56, 10, width * .44, 22), int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter), title)
+                if footer:
+                    draw_running_document(painter, footer, QRectF(0, height - footer_height, width, footer_height), page + 1, page_count)
+                else:
+                    footer_label = ' - '.join(str(exam.get(key) or '').strip() for key in ('subject', 'class') if str(exam.get(key) or '').strip())
+                    footer_label = metrics.elidedText(footer_label, Qt.TextElideMode.ElideRight, int(width * .65))
+                    painter.setPen(QPen(blue, 1)); painter.drawLine(0, height - 27, width, height - 27)
+                    painter.setPen(Qt.PenStyle.NoPen); painter.setBrush(gold); painter.drawRect(QRectF(0, height - 28, 50, 3))
+                    painter.setFont(label_font); painter.setPen(blue)
+                    painter.drawText(QRectF(0, height - 23, width * .68, 20), int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter), footer_label)
+                    painter.drawText(QRectF(width * .68, height - 23, width * .32, 20), int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter), f'Page {page + 1} of {page_count}')
+                painter.restore()
+                painter.save()
+                body_top = header_height if page else 0
+                painter.setClipRect(QRectF(0, body_top, width, body_height))
+                painter.translate(0, body_top - page * body_height)
+                context.clip = QRectF(0, page * body_height, width, body_height)
+                doc.documentLayout().draw(painter, context)
+                painter.restore()
+        finally:
+            painter.end()
+            del writer
+
+        pdf_bytes = Path(tmp_pdf).read_bytes()
+        if not pdf_bytes.startswith(b'%PDF'):
+            raise OSError('Generated PDF file is empty or invalid')
+        if target.startswith('content://'):
+            write_file_bytes(target, pdf_bytes)
+        else:
+            dest = Path(target)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(tmp_pdf, str(dest))
+            tmp_pdf = None
     finally:
-        painter.end()
-        if qfile is not None:
-            qfile.close()
+        if tmp_pdf is not None:
+            try:
+                os.unlink(tmp_pdf)
+            except OSError:
+                pass

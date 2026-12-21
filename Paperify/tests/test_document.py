@@ -611,3 +611,100 @@ class DocumentTests(unittest.TestCase):
             export_pdf(exam, pdf_path)
             self.assertTrue(pdf_path.read_bytes().startswith(b'%PDF'))
 
+    def test_table_question_html_styles_latex_rtl_and_pdf(self):
+        from paperify.document import default_table_data, table_question_html
+
+        tdata = default_table_data(rows=3, cols=3)
+        tdata['col_widths'] = [20, 50, 30]
+        tdata['row_heights'] = [42, 64, 30]
+        tdata['header_row'] = True
+        tdata['header_col'] = True
+        tdata['zebra'] = True
+        tdata['caption'] = 'Summary of forces'
+        tdata['align'] = ['left', 'center', 'right']
+        tdata['cells'] = [
+            [{'text': 'Term'}, {'text': 'Formula'}, {'text': 'مثال'}],
+            [{'text': 'Force'}, {'text': r'$F = ma$'}, {'text': 'طاقت'}],
+            [{'text': 'Area'}, {'text': ''}, {'text': 'رقبہ'}],
+        ]
+
+        for style in ('grid', 'horizontal', 'outer', 'none'):
+            tdata['borders'] = style
+            html_out = table_question_html(tdata, content_width=680)
+            self.assertIn('width="20%"', html_out)
+            self.assertIn('width="50%"', html_out)
+            self.assertIn('width="30%"', html_out)
+            self.assertIn('height="64"', html_out)
+            self.assertIn('Summary of forces', html_out)
+            self.assertIn('dir="rtl"', html_out)
+            self.assertIn('Equation: F = ma', html_out)
+            self.assertIn('<img', html_out)
+            self.assertIn('text-align:center', html_out)
+            self.assertIn('text-align:right', html_out)
+            if style == 'none':
+                self.assertIn('border:0', html_out)
+            elif style == 'horizontal':
+                self.assertIn('border-bottom:', html_out)
+
+        tdata['borders'] = 'grid'
+        exam = {
+            'test': 'Table Question Test',
+            'sections': [{
+                'name': 'Section A',
+                'questions': [{
+                    'type': 'Table',
+                    'text': 'Complete the table below:',
+                    'table_data': tdata,
+                }],
+            }],
+        }
+        doc = make_document(exam, portable=True)
+        plain = doc.toPlainText()
+        for expected in ('Complete the table below:', 'Force', 'Summary of forces', 'طاقت'):
+            self.assertIn(expected, plain)
+        self.assertIn('Equation: F = ma', doc.toHtml())
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pdf_path = Path(tmp) / 'table.pdf'
+            export_pdf(exam, pdf_path)
+            self.assertTrue(pdf_path.read_bytes().startswith(b'%PDF'))
+
+    def test_export_pdf_uses_local_temp_file_and_bounded_pagination(self):
+        from unittest.mock import patch
+        from PySide6.QtCore import QSizeF
+        from paperify.document import keep_questions_together, write_file_bytes
+
+        exam = {
+            'test': 'Safe Export Test',
+            'sections': [{
+                'name': 'Section A',
+                'questions': [
+                    {'type': 'Short/Long Question', 'text': f'Question {i}', 'answer_style': 'Lines', 'answer_lines': 4}
+                    for i in range(1, 5)
+                ],
+            }],
+        }
+        doc = make_document(exam)
+        doc.setPageSize(QSizeF(600, 900))
+        # Early exit for short docs and tiny page_height
+        keep_questions_together(doc, 0)
+        keep_questions_together(doc, 900)
+
+        # Simulate content:// destination to verify write_file_bytes is used instead of QPdfWriter(content://)
+        captured = {}
+        def fake_write(path, data):
+            captured['path'] = path
+            captured['data'] = data
+
+        with patch('paperify.document.write_file_bytes', side_effect=fake_write):
+            export_pdf(exam, 'content://com.android.providers.downloads/document/123')
+        self.assertEqual(captured['path'], 'content://com.android.providers.downloads/document/123')
+        self.assertTrue(captured['data'].startswith(b'%PDF'))
+
+        # Local file atomic write helper works cleanly
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / 'nested' / 'out.bin'
+            write_file_bytes(target, b'%PDF-test')
+            self.assertEqual(target.read_bytes(), b'%PDF-test')
+
+

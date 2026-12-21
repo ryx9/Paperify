@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (QApplication, QWidget, QMainWindow, QVBoxLayout, 
     QLineEdit, QSpinBox, QFormLayout, QGroupBox, QFileDialog, QDialog, QDialogButtonBox,
     QAbstractItemView, QSplitter, QListWidget, QCheckBox, QInputDialog,
     QStackedWidget, QButtonGroup, QGridLayout, QFrame, QScrollArea, QSizePolicy, QMenu,
-    QSpacerItem)
+    QSpacerItem, QToolButton)
 from .storage import Library, import_csv
 from .document import (
     FIXED_SCHOOL_NAME,
@@ -41,13 +41,17 @@ from .layout_editor import ImageLayout
 from .activity_layout import ActivityGridCanvas
 from .equations import EquationDialog, image_to_base64
 from .mobile import (
+    MobileExportDialog,
     bind_auto_grow_editor,
     configure_mobile_combo,
     enable_touch_scroll,
     fit_mobile_dialog,
+    make_mobile_card,
+    make_nav_icon,
 )
+from .table_editor import TableQuestionEditor
 
-TYPES = ['Short/Long Question', 'Multiple choice', 'Fill in the blanks', 'True / False', 'Match Columns', 'Words / Sentences', 'Comprehension passage', 'Picture prompt', 'Picture choice', 'Clock', 'Multi-column activity', 'Tracing / handwriting', 'Draw / colour', 'Ordering / sorting', 'Circle / tick', 'Counting', 'Sentence completion']
+TYPES = ['Short/Long Question', 'Multiple choice', 'Fill in the blanks', 'True / False', 'Match Columns', 'Table', 'Words / Sentences', 'Comprehension passage', 'Picture prompt', 'Picture choice', 'Clock', 'Multi-column activity', 'Tracing / handwriting', 'Draw / colour', 'Ordering / sorting', 'Circle / tick', 'Counting', 'Sentence completion']
 STYLES = ['None', 'Lines', 'Four-line English', 'Blank space', 'Box']
 ITEM_DATA_ROLE = Qt.ItemDataRole.UserRole
 ITEM_KIND_ROLE = Qt.ItemDataRole.UserRole + 1
@@ -273,21 +277,16 @@ class App(QMainWindow):
 
         header = QFrame(); header.setObjectName('header'); top = QHBoxLayout(header)
         if self._android:
-            top.setContentsMargins(10, 6, 10, 6); top.setSpacing(6)
+            top.setContentsMargins(10, 8, 10, 8); top.setSpacing(8)
         else:
             top.setContentsMargins(24, 14, 24, 14); top.setSpacing(12)
-        brand = QLabel('PAPERIFY'); brand.setObjectName('brand'); top.addWidget(brand)
-        divider = QLabel(' / '); divider.setObjectName('mutedHeader'); top.addWidget(divider)
+        brand = QLabel('PAPERIFY'); brand.setObjectName('brand')
+        divider = QLabel(' / '); divider.setObjectName('mutedHeader')
         self.header_title = QLabel('Untitled test'); self.header_title.setObjectName('headerTitle')
-        if self._android:
-            self.header_title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        top.addWidget(self.header_title, 1)
-        self.status = QLabel('Saved locally'); self.status.setObjectName('saveStatus'); top.addWidget(self.status)
-        if self._android:
-            divider.hide()
-            self.status.hide()
-        file_button = QPushButton('File')
-        file_button.setObjectName('headerButton')
+        self.status = QLabel('Saved locally'); self.status.setObjectName('saveStatus')
+
+        file_button = QPushButton('' if self._android else 'File')
+        file_button.setObjectName('headerIconButton' if self._android else 'headerButton')
         file_menu = QMenu(file_button)
         file_button.setMenu(file_menu)
         file_menu.addAction('New paper', self.new_exam)
@@ -299,26 +298,73 @@ class App(QMainWindow):
         save_action.setShortcut(QKeySequence.StandardKey.Save)
         self.addAction(save_action)
         file_menu.addAction('Import CSV…', self.import_old)
-        top.insertWidget(1, file_button)
-        export_button = QPushButton('PDF' if self._android else 'Export PDF'); export_button.setObjectName('primaryButton'); export_button.clicked.connect(self.export); top.addWidget(export_button)
+
+        export_button = QPushButton('PDF' if self._android else 'Export PDF')
+        export_button.setObjectName('headerPdfButton' if self._android else 'primaryButton')
+        export_button.clicked.connect(self.export)
+
+        if self._android:
+            file_button.setIcon(make_nav_icon('menu', '#f1f5f9', 20))
+            file_button.setFixedSize(42, 42)
+            file_button.setToolTip('File menu')
+            top.addWidget(file_button)
+
+            title_stack = QVBoxLayout()
+            title_stack.setContentsMargins(0, 0, 0, 0)
+            title_stack.setSpacing(0)
+            brand_row = QHBoxLayout()
+            brand_row.setContentsMargins(0, 0, 0, 0)
+            brand_row.setSpacing(6)
+            brand_row.addWidget(brand)
+            self.status.setObjectName('mobileSaveBadge')
+            self.status.setText('Saved')
+            brand_row.addWidget(self.status)
+            brand_row.addStretch()
+            title_stack.addLayout(brand_row)
+            self.header_title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+            title_stack.addWidget(self.header_title)
+            top.addLayout(title_stack, 1)
+
+            divider.hide()
+            export_button.setIcon(make_nav_icon('pdf', '#0f2947', 17))
+            top.addWidget(export_button)
+        else:
+            top.addWidget(brand)
+            top.addWidget(file_button)
+            top.addWidget(divider)
+            top.addWidget(self.header_title, 1)
+            top.addWidget(self.status)
+            top.addWidget(export_button)
         outer.addWidget(header)
 
         self.navigation = QButtonGroup(self)
+        self._mobile_nav_meta = {}
         mobile_nav = None
         if self._android:
             mobile_nav = QFrame(); mobile_nav.setObjectName('mobileNav')
-            nav_row = QHBoxLayout(mobile_nav); nav_row.setContentsMargins(6, 6, 6, 6); nav_row.setSpacing(6)
-            for index, label in ((3, 'Outline'), (0, 'Details'), (1, 'Question'), (2, 'Paper')):
-                button = QPushButton(label)
+            nav_row = QHBoxLayout(mobile_nav); nav_row.setContentsMargins(8, 6, 8, 8); nav_row.setSpacing(6)
+            for index, label, icon_name in (
+                (3, 'Outline', 'outline'),
+                (0, 'Details', 'details'),
+                (1, 'Question', 'question'),
+                (2, 'Paper', 'paper'),
+            ):
+                button = QToolButton()
                 button.setObjectName('mobileNavButton')
+                button.setText(label)
+                button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
                 button.setCheckable(True)
+                button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+                button.setIcon(make_nav_icon(icon_name, '#64748b', 22))
                 self.navigation.addButton(button, index)
+                self._mobile_nav_meta[index] = (button, icon_name)
                 nav_row.addWidget(button, 1)
             self.navigation.button(0).setChecked(True)
+            self._sync_mobile_nav_icons(0)
 
-        sidebar = QFrame(); sidebar.setObjectName('sidebar'); side = QVBoxLayout(sidebar)
+        sidebar = QFrame(); sidebar.setObjectName('mobileOutlinePage' if self._android else 'sidebar'); side = QVBoxLayout(sidebar)
         if self._android:
-            side.setContentsMargins(10, 10, 10, 10); side.setSpacing(8)
+            side.setContentsMargins(12, 12, 12, 12); side.setSpacing(10)
         else:
             side.setContentsMargins(20, 22, 20, 20); side.setSpacing(10)
             for index, label in enumerate(('Paper details', 'Question editor', 'Paper editor')):
@@ -329,10 +375,12 @@ class App(QMainWindow):
                 side.addWidget(button)
             self.navigation.button(0).setChecked(True)
             side.addSpacing(14)
-        title = QLabel('Paper outline'); title.setObjectName('sectionHeading'); side.addWidget(title)
-        self.outline_summary = QLabel(); self.outline_summary.setObjectName('subtle'); side.addWidget(self.outline_summary)
+
+        title = QLabel('Paper outline'); title.setObjectName('pageHeading' if self._android else 'sectionHeading')
+        self.outline_summary = QLabel(); self.outline_summary.setObjectName('pillBadge' if self._android else 'subtle')
         self.tree = QTreeWidget(); self.tree.setFont(self.urdu_ui_font); self.tree.setHeaderHidden(True); self.tree.setIndentation(18)
         if self._android:
+            self.tree.setObjectName('mobileTree')
             # Avoid touch drags triggering accidental drag-and-drop instead of scrolling.
             self.tree.setDragDropMode(QAbstractItemView.DragDropMode.NoDragDrop)
             self.tree.setExpandsOnDoubleClick(False)
@@ -341,20 +389,63 @@ class App(QMainWindow):
             self.tree.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove); self.tree.setDefaultDropAction(Qt.DropAction.MoveAction)
             self.tree.model().rowsMoved.connect(self.tree_moved)
         self.tree.itemDoubleClicked.connect(self.select_item)
-        self.tree.itemSelectionChanged.connect(self.update_outline_actions); side.addWidget(self.tree, 1)
-        self.outline_hint = QLabel(); self.outline_hint.setWordWrap(True); self.outline_hint.setObjectName('subtle'); side.addWidget(self.outline_hint)
-        actions = QHBoxLayout(); side.addLayout(actions)
-        add = QPushButton('+ Section'); add.clicked.connect(self.add_section); actions.addWidget(add)
-        self.add_subsection_btn = QPushButton('+ Subsection'); self.add_subsection_btn.clicked.connect(self.add_subsection); actions.addWidget(self.add_subsection_btn)
-        actions2 = QHBoxLayout(); side.addLayout(actions2)
-        self.edit_outline = QPushButton('Edit'); self.edit_outline.clicked.connect(self.edit_selected); actions2.addWidget(self.edit_outline)
-        self.delete_outline = QPushButton('Delete'); self.delete_outline.clicked.connect(self.delete_item); actions2.addWidget(self.delete_outline)
-        new_question = QPushButton('+ New question'); new_question.setObjectName('secondaryButton'); new_question.clicked.connect(self.start_question); side.addWidget(new_question)
+        self.tree.itemSelectionChanged.connect(self.update_outline_actions)
+        self.outline_hint = QLabel(); self.outline_hint.setWordWrap(True); self.outline_hint.setObjectName('subtle')
+        add = QPushButton('+ Section'); add.clicked.connect(self.add_section)
+        self.add_subsection_btn = QPushButton('+ Sub' if self._android else '+ Subsection'); self.add_subsection_btn.clicked.connect(self.add_subsection)
+        self.edit_outline = QPushButton('Edit'); self.edit_outline.clicked.connect(self.edit_selected)
+        self.delete_outline = QPushButton('Delete'); self.delete_outline.clicked.connect(self.delete_item)
+        new_question = QPushButton('+ New question'); new_question.setObjectName('primaryButton' if self._android else 'secondaryButton'); new_question.clicked.connect(self.start_question)
+
+        if self._android:
+            outline_top = QHBoxLayout()
+            outline_top.setSpacing(8)
+            outline_top.addWidget(title)
+            outline_top.addStretch()
+            outline_top.addWidget(self.outline_summary)
+            side.addLayout(outline_top)
+
+            tree_card, tree_card_layout = make_mobile_card()
+            tree_card_layout.setContentsMargins(8, 8, 8, 8)
+            tree_card_layout.addWidget(self.tree, 1)
+            side.addWidget(tree_card, 1)
+
+            self.outline_hint.setContentsMargins(2, 0, 2, 0)
+            side.addWidget(self.outline_hint)
+
+            self.delete_outline.setObjectName('dangerButton')
+            add.setIcon(make_nav_icon('plus', '#143c79', 16))
+            self.edit_outline.setIcon(make_nav_icon('edit', '#1e293b', 16))
+            self.delete_outline.setIcon(make_nav_icon('trash', '#b91c1c', 16))
+            new_question.setIcon(make_nav_icon('plus', '#ffffff', 18))
+
+            actions_grid = QGridLayout(); actions_grid.setSpacing(8)
+            actions_grid.addWidget(add, 0, 0)
+            actions_grid.addWidget(self.add_subsection_btn, 0, 1)
+            actions_grid.addWidget(self.edit_outline, 1, 0)
+            actions_grid.addWidget(self.delete_outline, 1, 1)
+            side.addLayout(actions_grid)
+            side.addWidget(new_question)
+        else:
+            side.addWidget(title)
+            side.addWidget(self.outline_summary)
+            side.addWidget(self.tree, 1)
+            side.addWidget(self.outline_hint)
+            actions = QHBoxLayout(); side.addLayout(actions)
+            actions.addWidget(add)
+            actions.addWidget(self.add_subsection_btn)
+            actions2 = QHBoxLayout(); side.addLayout(actions2)
+            actions2.addWidget(self.edit_outline)
+            actions2.addWidget(self.delete_outline)
+            side.addWidget(new_question)
 
         self.tabs = QStackedWidget()
         self.navigation.idClicked.connect(self.tabs.setCurrentIndex)
         self.tabs.currentChanged.connect(
-            lambda index: self.navigation.button(index).setChecked(True) if self.navigation.button(index) else None
+            lambda index: (
+                self.navigation.button(index).setChecked(True) if self.navigation.button(index) else None,
+                self._sync_mobile_nav_icons(index) if self._android else None,
+            )
         )
         if self._android:
             self._mobile_sidebar = sidebar
@@ -369,12 +460,28 @@ class App(QMainWindow):
         details_scroll = self.details_scroll = QScrollArea(); details_scroll.setWidgetResizable(True); details_scroll.setFrameShape(QFrame.Shape.NoFrame)
         details = QWidget(); details_layout = QVBoxLayout(details)
         if self._android:
-            details_layout.setContentsMargins(10, 10, 10, 14); details_layout.setSpacing(10)
+            details_layout.setContentsMargins(12, 12, 12, 18); details_layout.setSpacing(12)
         else:
             details_layout.setContentsMargins(18, 22, 18, 18)
         heading = QLabel('Paper details')
         heading.setObjectName('pageHeading')
         details_layout.addWidget(heading)
+        if self._android and self._branding_locked:
+            hero = QFrame(); hero.setObjectName('brandingHero')
+            hero_row = QHBoxLayout(hero); hero_row.setContentsMargins(14, 12, 14, 12); hero_row.setSpacing(12)
+            logo_wrap = QLabel(); logo_wrap.setObjectName('heroLogoWrap'); logo_wrap.setAlignment(Qt.AlignmentFlag.AlignCenter); logo_wrap.setFixedSize(48, 52)
+            logo_wrap.setPixmap(
+                QPixmap.fromImage(bundled_school_logo()).scaled(
+                    38, 44, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
+                )
+            )
+            hero_row.addWidget(logo_wrap)
+            hero_text = QVBoxLayout(); hero_text.setSpacing(2)
+            hero_eyebrow = QLabel('FIXED SCHOOL BRANDING'); hero_eyebrow.setObjectName('heroEyebrow')
+            hero_name = QLabel(FIXED_SCHOOL_NAME); hero_name.setObjectName('heroTitle'); hero_name.setWordWrap(True)
+            hero_text.addWidget(hero_eyebrow); hero_text.addWidget(hero_name)
+            hero_row.addLayout(hero_text, 1)
+            details_layout.addWidget(hero)
         self.fields = {}
         self.branding_button = None
         groups = (
@@ -383,11 +490,15 @@ class App(QMainWindow):
         )
         grid_cols = 1 if self._android else 2
         for group_title, fields in groups:
-            card = QGroupBox(group_title)
-            grid = QGridLayout(card)
             if self._android:
-                grid.setContentsMargins(12, 16, 12, 12); grid.setVerticalSpacing(6)
+                card, card_v = make_mobile_card(group_title)
+                grid = QGridLayout()
+                grid.setContentsMargins(0, 0, 0, 0)
+                grid.setVerticalSpacing(6)
+                card_v.addLayout(grid)
             else:
+                card = QGroupBox(group_title)
+                grid = QGridLayout(card)
                 grid.setContentsMargins(16, 18, 16, 14)
             for i, (key, label) in enumerate(fields):
                 field = QLineEdit()
@@ -400,12 +511,17 @@ class App(QMainWindow):
                 field.textChanged.connect(self.paper_details_changed)
                 self.fields[key] = field
                 caption = QLabel(label)
+                caption.setObjectName('fieldLabel')
                 caption.setBuddy(field)
+                if self._android and key == 'school' and self._branding_locked:
+                    caption.hide()
+                    field.hide()
+                    continue
                 row, col = divmod(i, grid_cols)
                 grid.addWidget(caption, row * 2, col)
                 grid.addWidget(field, row * 2 + 1, col)
                 grid.setColumnStretch(col, 1)
-            if fields[0][0] == 'school':
+            if fields[0][0] == 'school' and not (self._android and self._branding_locked):
                 bottom_row = ((len(fields) + grid_cols - 1) // grid_cols) * 2
                 if self._branding_locked:
                     badge = QWidget()
@@ -442,23 +558,24 @@ class App(QMainWindow):
         scroll = self.editor_scroll = QScrollArea(); scroll.setWidgetResizable(True); scroll.setFrameShape(QFrame.Shape.NoFrame)
         editor = QWidget(); ql = QVBoxLayout(editor)
         if self._android:
-            ql.setContentsMargins(10, 10, 10, 14); ql.setSpacing(8)
+            ql.setContentsMargins(12, 12, 12, 18); ql.setSpacing(12)
         else:
             ql.setContentsMargins(18, 22, 18, 18); ql.setSpacing(10)
         self.editor_heading = QLabel('Create a question'); self.editor_heading.setObjectName('pageHeading'); ql.addWidget(self.editor_heading)
         editor_help = QLabel('Choose a format, write the prompt, then add it to a section.'); editor_help.setObjectName('subtle'); editor_help.setWordWrap(True); ql.addWidget(editor_help)
+
         qform = QFormLayout()
         if self._android:
             qform.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapAllRows)
             qform.setVerticalSpacing(6)
         else:
             qform.setVerticalSpacing(12); qform.setHorizontalSpacing(22); ql.addSpacing(8)
-        ql.addLayout(qform)
         self.section = QComboBox(); self.kind = QComboBox(); self.kind.addItems(TYPES); self.kind.currentTextChanged.connect(self.update_type)
         if self._android:
             configure_mobile_combo(self.section)
             configure_mobile_combo(self.kind)
         qform.addRow('Section', self.section); qform.addRow('Question type', self.kind)
+
         text_header = QHBoxLayout()
         label = QLabel('Question or instruction'); label.setObjectName('fieldLabel'); text_header.addWidget(label, 1)
         fmt_w = 40 if self._android else 34
@@ -472,23 +589,67 @@ class App(QMainWindow):
         self.q_italic_btn.clicked.connect(lambda: self._apply_question_format('italic'))
         self.q_underline_btn.clicked.connect(lambda: self._apply_question_format('underline'))
         text_header.addWidget(self.q_bold_btn); text_header.addWidget(self.q_italic_btn); text_header.addWidget(self.q_underline_btn)
-        ql.addLayout(text_header)
-        self.text = PaperEditor(); self.text.setFont(self.urdu_ui_font); self.text.setPlaceholderText('Write your question here — English, اردو, or both'); self.text.setLayoutDirection(Qt.LayoutDirection.LayoutDirectionAuto); self.text.setMinimumHeight(105); self.text.setMaximumHeight(150); ql.addWidget(self.text)
+
+        self.text = PaperEditor(); self.text.setFont(self.urdu_ui_font); self.text.setPlaceholderText('Write your question here — English, اردو, or both'); self.text.setLayoutDirection(Qt.LayoutDirection.LayoutDirectionAuto); self.text.setMinimumHeight(105); self.text.setMaximumHeight(150)
         self._active_q_editor = self.text
         self.equation = ''
         self.equation_image = ''
         self.equation_button = QPushButton('Insert maths equation…')
+        self.equation_button.setObjectName('secondaryButton' if self._android else '')
         self.equation_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.equation_button.clicked.connect(self.edit_equation)
         self.equation_button.setToolTip('Insert a maths equation at the cursor (works in questions, MCQ options, matching columns, and comprehension).')
-        ql.addWidget(self.equation_button)
-        self.extra_label = QLabel(); self.extra_label.setObjectName('fieldLabel'); ql.addWidget(self.extra_label)
-        self.extra = PaperEditor(); self.extra.setFont(self.urdu_ui_font); self.extra.setPlaceholderText('One item per line — supports Insert maths equation… or inline $LaTeX$'); self.extra.setMinimumHeight(90); self.extra.setMaximumHeight(140); self.extra.setLayoutDirection(Qt.LayoutDirection.LayoutDirectionAuto); ql.addWidget(self.extra)
-        self.match_label = QLabel('Column B · one item per line'); self.match_label.setObjectName('fieldLabel'); ql.addWidget(self.match_label)
-        self.match = PaperEditor(); self.match.setFont(self.urdu_ui_font); self.match.setPlaceholderText('One item per line — supports Insert maths equation… or inline $LaTeX$'); self.match.setMinimumHeight(90); self.match.setMaximumHeight(140); self.match.setLayoutDirection(Qt.LayoutDirection.LayoutDirectionAuto); ql.addWidget(self.match)
 
-        self.words_group = QGroupBox('Words / Sentences')
-        words_layout = QVBoxLayout(self.words_group)
+        if self._android:
+            setup_card, setup_v = make_mobile_card('Question setup')
+            setup_v.addLayout(qform)
+            ql.addWidget(setup_card)
+
+            prompt_card, prompt_v = make_mobile_card('Prompt & formatting')
+            prompt_v.addLayout(text_header)
+            prompt_v.addWidget(self.text)
+            prompt_v.addWidget(self.equation_button)
+            ql.addWidget(prompt_card)
+        else:
+            ql.addLayout(qform)
+            ql.addLayout(text_header)
+            ql.addWidget(self.text)
+            ql.addWidget(self.equation_button)
+
+        self.extra_label = QLabel(); self.extra_label.setObjectName('fieldLabel')
+        self.extra = PaperEditor(); self.extra.setFont(self.urdu_ui_font); self.extra.setPlaceholderText('One item per line — supports Insert maths equation… or inline $LaTeX$'); self.extra.setMinimumHeight(90); self.extra.setMaximumHeight(140); self.extra.setLayoutDirection(Qt.LayoutDirection.LayoutDirectionAuto)
+        self.match_label = QLabel('Column B · one item per line'); self.match_label.setObjectName('fieldLabel')
+        self.match = PaperEditor(); self.match.setFont(self.urdu_ui_font); self.match.setPlaceholderText('One item per line — supports Insert maths equation… or inline $LaTeX$'); self.match.setMinimumHeight(90); self.match.setMaximumHeight(140); self.match.setLayoutDirection(Qt.LayoutDirection.LayoutDirectionAuto)
+        if self._android:
+            self.options_card, opt_v = make_mobile_card('Options / columns')
+            opt_v.addWidget(self.extra_label)
+            opt_v.addWidget(self.extra)
+            opt_v.addWidget(self.match_label)
+            opt_v.addWidget(self.match)
+            ql.addWidget(self.options_card)
+        else:
+            self.options_card = None
+            ql.addWidget(self.extra_label)
+            ql.addWidget(self.extra)
+            ql.addWidget(self.match_label)
+            ql.addWidget(self.match)
+
+        # Resizable & editable Table question card
+        self.table_editor = TableQuestionEditor(urdu_font=self.urdu_ui_font, mobile=self._android)
+        if self._android:
+            self.table_group, table_v = make_mobile_card('Table builder')
+            table_v.addWidget(self.table_editor)
+        else:
+            self.table_group = QGroupBox('Table builder (resizable & editable)')
+            table_v = QVBoxLayout(self.table_group)
+            table_v.addWidget(self.table_editor)
+        ql.addWidget(self.table_group)
+
+        if self._android:
+            self.words_group, words_layout = make_mobile_card('Words / Sentences')
+        else:
+            self.words_group = QGroupBox('Words / Sentences')
+            words_layout = QVBoxLayout(self.words_group)
         words_help = QLabel('Enter one word or phrase per line. Choose lines beside each word or a compact multi-column word list.')
         words_help.setObjectName('subtle'); words_help.setWordWrap(True); words_layout.addWidget(words_help)
         self.words_input = PaperEditor(); self.words_input.setFont(self.urdu_ui_font); self.words_input.setPlaceholderText('One word or phrase per line'); self.words_input.setMinimumHeight(85); self.words_input.setMaximumHeight(140); self.words_input.setLayoutDirection(Qt.LayoutDirection.LayoutDirectionAuto); words_layout.addWidget(self.words_input)
@@ -529,8 +690,11 @@ class App(QMainWindow):
         ql.addWidget(self.words_group)
 
         self.comp_items, self.comp_selected, self._updating_comp = [], -1, False
-        self.comp_group = QGroupBox('Comprehension passage and questions')
-        comp_layout = QVBoxLayout(self.comp_group)
+        if self._android:
+            self.comp_group, comp_layout = make_mobile_card('Comprehension passage & questions')
+        else:
+            self.comp_group = QGroupBox('Comprehension passage and questions')
+            comp_layout = QVBoxLayout(self.comp_group)
         comp_layout.addWidget(QLabel('Passage'))
         self.comp_passage = PaperEditor(); self.comp_passage.setFont(self.urdu_ui_font); self.comp_passage.setPlaceholderText('Enter or paste the reading passage here (supports Bold, Italic, Underline and English/Urdu)'); self.comp_passage.setLayoutDirection(Qt.LayoutDirection.LayoutDirectionAuto); self.comp_passage.setMinimumHeight(115); self.comp_passage.setMaximumHeight(210); comp_layout.addWidget(self.comp_passage)
         comp_add = QPushButton('+ Q' if self._android else '+ Question'); comp_add.clicked.connect(self.add_comp_question)
@@ -578,20 +742,21 @@ class App(QMainWindow):
             ):
                 bind_auto_grow_editor(q_ed, min_height=min_h)
 
-        row = QHBoxLayout(); ql.addLayout(row); self.image_label = QLabel('No image attached'); self.image_label.setObjectName('subtle'); self.image_label.setWordWrap(True); row.addWidget(self.image_label, 1)
-        button = QPushButton('Attach image'); button.clicked.connect(self.attach_image); row.addWidget(button)
-        button = QPushButton('Remove'); button.clicked.connect(self.remove_image); row.addWidget(button)
-        self.draft_layout = ImageLayout()
-        self.draft_layout.setAcceptDrops(True)
-        self.draft_layout.setToolTip('Drop an image, drag to position it, or drag its lower-right corner to resize.')
-        self.draft_layout.fileDropped.connect(self.load_image_file)
+        self.clock = QLineEdit(); self.clock.setFont(self.urdu_ui_font); self.clock.setPlaceholderText('Clock hands: HH:MM, or leave empty for a blank clock')
         if self._android:
-            self.draft_layout.hide()
-        ql.addWidget(self.draft_layout)
-        self.clock = QLineEdit(); self.clock.setFont(self.urdu_ui_font); self.clock.setPlaceholderText('Clock hands: HH:MM, or leave empty for a blank clock'); ql.addWidget(self.clock)
+            self.clock_card, clock_v = make_mobile_card('Clock time')
+            clock_v.addWidget(self.clock)
+            ql.addWidget(self.clock_card)
+        else:
+            self.clock_card = None
+            ql.addWidget(self.clock)
+
         self.activity_items, self.activity_selected, self._updating_activity = [], -1, False
-        self.activity_group = QGroupBox('Multi-column activity designer')
-        activity_layout = QVBoxLayout(self.activity_group)
+        if self._android:
+            self.activity_group, activity_layout = make_mobile_card('Multi-column activity designer')
+        else:
+            self.activity_group = QGroupBox('Multi-column activity designer')
+            activity_layout = QVBoxLayout(self.activity_group)
         activity_help = QLabel('Build repeatable tiles—clocks, images, prompts and answer areas. Drag tiles in the canvas to reorder them.')
         activity_help.setObjectName('subtle'); activity_help.setWordWrap(True); activity_layout.addWidget(activity_help)
         self.activity_columns = QSpinBox(); self.activity_columns.setRange(1, 4); self.activity_columns.setValue(3); self.activity_columns.valueChanged.connect(self.activity_columns_changed)
@@ -627,13 +792,42 @@ class App(QMainWindow):
             configure_mobile_combo(self.activity_answer)
         activity_form.addRow('Answer area', self.activity_answer)
         ql.addWidget(self.activity_group)
-        answer_label = QLabel('Student answer area'); answer_label.setObjectName('fieldLabel'); ql.addWidget(answer_label)
-        ans = QHBoxLayout(); ql.addLayout(ans); self.answer_style = QComboBox(); self.answer_style.addItems(STYLES)
+
+        row = QHBoxLayout(); self.image_label = QLabel('No image attached'); self.image_label.setObjectName('subtle'); self.image_label.setWordWrap(True); row.addWidget(self.image_label, 1)
+        img_attach_btn = QPushButton('Attach image'); img_attach_btn.clicked.connect(self.attach_image); row.addWidget(img_attach_btn)
+        img_remove_btn = QPushButton('Remove'); img_remove_btn.clicked.connect(self.remove_image); row.addWidget(img_remove_btn)
+        self.draft_layout = ImageLayout()
+        self.draft_layout.setAcceptDrops(True)
+        self.draft_layout.setToolTip('Drop an image, drag to position it, or drag its lower-right corner to resize.')
+        self.draft_layout.fileDropped.connect(self.load_image_file)
+        if self._android:
+            self.draft_layout.hide()
+
+        answer_label = QLabel('Student answer area'); answer_label.setObjectName('fieldLabel')
+        ans = QHBoxLayout(); self.answer_style = QComboBox(); self.answer_style.addItems(STYLES)
         if self._android:
             configure_mobile_combo(self.answer_style)
         ans.addWidget(self.answer_style, 1)
         ans.addWidget(QLabel('Size')); self.answer_lines = QSpinBox(); self.answer_lines.setRange(1, 20); self.answer_lines.setValue(3); ans.addWidget(self.answer_lines)
-        answer_hint = QLabel('Choose lines, handwriting guides, a box, or blank space.'); answer_hint.setObjectName('subtle'); answer_hint.setWordWrap(True); ql.addWidget(answer_hint)
+        answer_hint = QLabel('Choose lines, handwriting guides, a box, or blank space.'); answer_hint.setObjectName('subtle'); answer_hint.setWordWrap(True)
+
+        if self._android:
+            media_card, media_v = make_mobile_card('Image & answer space')
+            media_v.addLayout(row)
+            media_v.addWidget(self.draft_layout)
+            sep = QFrame(); sep.setFrameShape(QFrame.Shape.HLine); sep.setObjectName('cardDivider')
+            media_v.addWidget(sep)
+            media_v.addWidget(answer_label)
+            media_v.addLayout(ans)
+            media_v.addWidget(answer_hint)
+            ql.addWidget(media_card)
+        else:
+            ql.addLayout(row)
+            ql.addWidget(self.draft_layout)
+            ql.addWidget(answer_label)
+            ql.addLayout(ans)
+            ql.addWidget(answer_hint)
+
         ql.addStretch()
         if self._android:
             kb_spacer = QSpacerItem(0, 0, QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
@@ -651,12 +845,13 @@ class App(QMainWindow):
             action_bar.setObjectName('mobileActionBar')
         buttons = QHBoxLayout(action_bar)
         if self._android:
-            buttons.setContentsMargins(10, 6, 10, 6); buttons.setSpacing(8)
+            buttons.setContentsMargins(12, 8, 12, 8); buttons.setSpacing(10)
         else:
             buttons.setContentsMargins(0, 6, 0, 0)
         self.save_q = QPushButton('Add question'); self.save_q.setObjectName('primaryButton'); self.save_q.clicked.connect(self.save_question)
         clear_btn = QPushButton('Clear' if self._android else 'Clear editor'); clear_btn.clicked.connect(self.clear_editor)
         if self._android:
+            self.save_q.setIcon(make_nav_icon('check', '#ffffff', 17))
             buttons.addWidget(self.save_q, 2)
             buttons.addWidget(clear_btn, 1)
         else:
@@ -664,12 +859,18 @@ class App(QMainWindow):
         editor_page_layout.addWidget(action_bar)
         scroll.setWidget(editor); self.tabs.addWidget(editor_page)
 
-        preview_page = QWidget(); pv = QVBoxLayout(preview_page)
+        preview_page = QWidget(); preview_page.setObjectName('mobilePaperPage' if self._android else ''); pv = QVBoxLayout(preview_page)
         if self._android:
-            pv.setContentsMargins(8, 8, 8, 8); pv.setSpacing(6)
+            pv.setContentsMargins(10, 10, 10, 10); pv.setSpacing(8)
         else:
             pv.setContentsMargins(18, 22, 18, 18)
-        preview_bar = QHBoxLayout(); preview_bar.setSpacing(6); pv.addLayout(preview_bar)
+        preview_bar_host = QFrame()
+        if self._android:
+            preview_bar_host.setObjectName('mobileControlBar')
+            preview_bar = QHBoxLayout(preview_bar_host); preview_bar.setContentsMargins(10, 8, 10, 8); preview_bar.setSpacing(8)
+            pv.addWidget(preview_bar_host)
+        else:
+            preview_bar = QHBoxLayout(); preview_bar.setSpacing(6); pv.addLayout(preview_bar)
         preview_title = QLabel('Paper editor'); preview_title.setObjectName('pageHeading')
         if not self._android:
             preview_bar.addWidget(preview_title, 1)
@@ -694,10 +895,12 @@ class App(QMainWindow):
         self.paper_hint.setObjectName('subtle')
         self.paper_hint.setWordWrap(True)
         pv.addWidget(self.paper_hint)
-        self.preview_toolbar_widget = QWidget()
+        self.preview_toolbar_widget = QFrame()
+        if self._android:
+            self.preview_toolbar_widget.setObjectName('mobileControlBar')
         toolbar = QHBoxLayout(self.preview_toolbar_widget)
-        toolbar.setContentsMargins(0, 0, 0, 0)
-        toolbar.setSpacing(4 if self._android else 6)
+        toolbar.setContentsMargins(8, 6, 8, 6) if self._android else toolbar.setContentsMargins(0, 0, 0, 0)
+        toolbar.setSpacing(5 if self._android else 6)
         pv.addWidget(self.preview_toolbar_widget)
         preview_split = QSplitter(Qt.Orientation.Vertical if self._android else Qt.Orientation.Horizontal); preview_split.setChildrenCollapsible(False); pv.addWidget(preview_split, 1)
         self.preview = PaperEditor(); self.preview.setObjectName('paperPreview')
@@ -773,17 +976,13 @@ class App(QMainWindow):
             QLabel#headerTitle { color: white; font-weight: 600; font-size: 14px; }
             QLabel#mutedHeader, QLabel#saveStatus { color: #b6c8d5; }
             QFrame#sidebar { background: #eaf0f4; border-right: 1px solid #d7e1e8; }
-            QFrame#mobileNav { background: #ffffff; border-top: 1px solid #cbd7e0; }
-            QFrame#mobileActionBar { background: #ffffff; border-top: 1px solid #d7e1e8; }
-            QPushButton#mobileNavButton { background: transparent; border: 0; border-radius: 8px; padding: 10px 4px; color: #364c62; font-weight: 700; min-height: 44px; }
-            QPushButton#mobileNavButton:pressed { background: #dce8f2; }
-            QPushButton#mobileNavButton:checked { background: #183963; color: white; }
+            QFrame#subPanel { background: #f4f7fa; border: 1px solid #d7e1e8; border-radius: 8px; }
             QLabel#sectionHeading { font-size: 18px; font-weight: 700; color: #172a3e; }
             QLabel#pageHeading { font-size: 23px; font-weight: 700; color: #172a3e; }
             QLabel#subtle { color: #617486; font-size: 12px; }
             QLabel#fieldLabel { font-weight: 600; }
-            QLineEdit, QTextEdit, QComboBox, QSpinBox, QTreeWidget, QListWidget { background: white; border: 1px solid #cbd7e0; border-radius: 6px; padding: 7px; selection-background-color: #c8e9e0; selection-color: #152d39; }
-            QLineEdit:focus, QTextEdit:focus, QComboBox:focus, QSpinBox:focus, QTreeWidget:focus { border: 1px solid #168979; }
+            QLineEdit, QTextEdit, QComboBox, QSpinBox, QTreeWidget, QListWidget, QTableWidget { background: white; border: 1px solid #cbd7e0; border-radius: 6px; padding: 7px; selection-background-color: #c8e9e0; selection-color: #152d39; }
+            QLineEdit:focus, QTextEdit:focus, QComboBox:focus, QSpinBox:focus, QTreeWidget:focus, QTableWidget:focus { border: 1px solid #168979; }
             QTreeWidget::item { padding: 7px 4px; border-radius: 4px; }
             QPushButton { background: white; border: 1px solid #bfced8; border-radius: 6px; padding: 8px 13px; font-weight: 600; }
             QPushButton:hover { background: #e5f3f0; border-color: #7abeb1; }
@@ -813,25 +1012,87 @@ class App(QMainWindow):
         """
         if self._android:
             stylesheet += """
-                QWidget { font-size: 14px; }
-                QLabel#brand { font-size: 14px; letter-spacing: 1px; }
-                QLabel#pageHeading { font-size: 18px; }
-                QLabel#sectionHeading { font-size: 16px; }
-                QPushButton { min-height: 40px; padding: 8px 10px; }
-                QPushButton#formatButton { min-height: 36px; min-width: 32px; padding: 4px 6px; }
-                QLineEdit, QComboBox, QSpinBox { min-height: 40px; padding: 6px 8px; }
-                QComboBox QAbstractItemView::item { min-height: 40px; padding: 6px 10px; }
-                QTreeWidget::item, QListWidget::item { padding: 10px 6px; }
-                QMenu::item { padding: 10px 16px; }
-                QTextEdit#paperPreview { padding: 12px; }
-                QScrollBar:vertical { width: 6px; background: transparent; margin: 2px 0; }
-                QScrollBar::handle:vertical { background: rgba(32, 43, 59, 0.28); border-radius: 3px; min-height: 28px; }
+                QMainWindow, QWidget#appRoot { background: #eef2f7; color: #0f172a; }
+                QWidget { font-size: 14px; color: #0f172a; }
+                QFrame#header { background: #0f2947; border-bottom: 2px solid #d9ad36; }
+                QLabel#brand { color: #f4d36a; font-size: 11px; font-weight: 800; letter-spacing: 1.5px; }
+                QLabel#headerTitle { color: #ffffff; font-size: 16px; font-weight: 700; }
+                QLabel#mobileSaveBadge { color: #94f0d8; font-size: 11px; font-weight: 600; background: rgba(15, 118, 110, 0.35); border-radius: 8px; padding: 1px 6px; }
+                QPushButton#headerIconButton { background: rgba(255, 255, 255, 0.10); border: 1px solid rgba(255, 255, 255, 0.18); border-radius: 12px; padding: 0; min-height: 40px; }
+                QPushButton#headerIconButton:pressed { background: rgba(255, 255, 255, 0.22); }
+                QPushButton#headerPdfButton { background: #f4d36a; color: #0f2947; border: 0; border-radius: 12px; padding: 8px 12px; font-weight: 800; min-height: 40px; }
+                QPushButton#headerPdfButton:pressed { background: #e1be4f; }
+
+                QFrame#mobileOutlinePage { background: #eef2f7; }
+                QWidget#mobilePaperPage { background: #e2e8f0; }
+                QFrame#mobileCard { background: #ffffff; border: 1px solid #e2e8f0; border-radius: 14px; }
+                QFrame#mobileControlBar { background: #ffffff; border: 1px solid #e2e8f0; border-radius: 12px; }
+                QFrame#subPanel { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; }
+                QFrame#cardDivider { background: #e2e8f0; max-height: 1px; border: 0; margin: 2px 0; }
+                QFrame#brandingHero { background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #143c79, stop:1 #1d4e89); border-radius: 14px; border: 0; }
+                QLabel#heroLogoWrap { background: #ffffff; border-radius: 10px; padding: 2px; }
+                QLabel#heroEyebrow { color: #f4d36a; font-size: 10px; font-weight: 800; letter-spacing: 1.2px; }
+                QLabel#heroTitle { color: #ffffff; font-size: 16px; font-weight: 800; }
+
+                QLabel#cardEyebrow { color: #64748b; font-size: 11px; font-weight: 800; letter-spacing: 1px; }
+                QLabel#pageHeading { font-size: 20px; font-weight: 800; color: #0f2947; }
+                QLabel#sectionHeading { font-size: 16px; font-weight: 700; color: #0f2947; }
+                QLabel#subtle { color: #64748b; font-size: 12px; }
+                QLabel#fieldLabel { color: #334155; font-size: 13px; font-weight: 600; }
+                QLabel#pillBadge { background: #dbeafe; color: #1e3a8a; border-radius: 11px; padding: 4px 10px; font-size: 12px; font-weight: 700; }
+
+                QFrame#mobileNav { background: #ffffff; border-top: 1px solid #dbe3ed; }
+                QToolButton#mobileNavButton { background: transparent; border: 0; border-radius: 14px; padding: 6px 4px; color: #64748b; font-size: 11px; font-weight: 700; min-height: 54px; }
+                QToolButton#mobileNavButton:pressed { background: #e2e8f0; }
+                QToolButton#mobileNavButton:checked { background: #e0ecfa; color: #143c79; }
+                QFrame#mobileActionBar { background: #ffffff; border-top: 1px solid #dbe3ed; }
+
+                QLineEdit, QTextEdit, QComboBox, QSpinBox { background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 10px; padding: 8px 10px; min-height: 42px; color: #0f172a; }
+                QLineEdit:focus, QTextEdit:focus, QComboBox:focus, QSpinBox:focus { background: #ffffff; border: 1.5px solid #143c79; }
+                QTreeWidget#mobileTree { background: transparent; border: 0; }
+                QTreeWidget::item, QListWidget::item { padding: 11px 8px; border-radius: 8px; }
+                QTreeWidget::item:selected, QListWidget::item:selected { background: #dbeafe; color: #0f2947; }
+                QTableWidget { background: #ffffff; border: 1px solid #cbd5e1; border-radius: 10px; gridline-color: #cbd5e1; }
+                QHeaderView::section { background: #eef2f7; color: #334155; font-weight: 700; border: 0; border-bottom: 1px solid #cbd5e1; border-right: 1px solid #e2e8f0; padding: 5px; }
+                QSlider::groove:horizontal { height: 6px; background: #cbd5e1; border-radius: 3px; }
+                QSlider::sub-page:horizontal { background: #143c79; border-radius: 3px; }
+                QSlider::handle:horizontal { background: #143c79; width: 22px; height: 22px; margin: -8px 0; border-radius: 11px; border: 2px solid #ffffff; }
+
+                QPushButton { background: #ffffff; border: 1px solid #cbd5e1; border-radius: 11px; min-height: 42px; padding: 8px 12px; font-weight: 700; color: #1e293b; }
+                QPushButton:pressed { background: #e2e8f0; border-color: #94a3b8; }
+                QPushButton#primaryButton { background: #143c79; color: #ffffff; border: 0; border-radius: 12px; }
+                QPushButton#primaryButton:pressed { background: #0f2947; }
+                QPushButton#secondaryButton { background: #e6f4f1; color: #0f766e; border: 1px solid #99d5cc; border-radius: 11px; }
+                QPushButton#secondaryButton:pressed { background: #ccebe5; }
+                QPushButton#dangerButton { background: #fef2f2; color: #b91c1c; border: 1px solid #fecaca; border-radius: 11px; }
+                QPushButton#dangerButton:pressed { background: #fee2e2; }
+                QPushButton#formatButton { min-height: 36px; min-width: 34px; padding: 4px 8px; border-radius: 9px; }
+                QPushButton#formatButton:checked { background: #143c79; color: #ffffff; border-color: #143c79; }
+
+                QCheckBox { spacing: 8px; font-weight: 600; color: #334155; }
+                QCheckBox::indicator { width: 20px; height: 20px; border-radius: 6px; border: 1.5px solid #94a3b8; background: #ffffff; }
+                QCheckBox::indicator:checked { background: #143c79; border-color: #143c79; }
+
+                QComboBox QAbstractItemView { background: #ffffff; border: 1px solid #cbd5e1; border-radius: 10px; }
+                QComboBox QAbstractItemView::item { min-height: 44px; padding: 8px 12px; }
+                QMenu { background: #ffffff; border: 1px solid #cbd5e1; border-radius: 12px; padding: 6px; }
+                QMenu::item { padding: 11px 16px; border-radius: 8px; }
+                QMenu::item:selected { background: #e0ecfa; color: #0f2947; }
+
+                QTextEdit#paperPreview { background: #ffffff; border: 1px solid #cbd5e1; border-radius: 12px; padding: 14px; }
+                QDialog { background: #eef2f7; }
+                QScrollBar:vertical { width: 5px; background: transparent; margin: 2px 0; }
+                QScrollBar::handle:vertical { background: rgba(15, 41, 71, 0.25); border-radius: 2.5px; min-height: 28px; }
                 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
-                QScrollBar:horizontal { height: 6px; background: transparent; margin: 0 2px; }
-                QScrollBar::handle:horizontal { background: rgba(32, 43, 59, 0.28); border-radius: 3px; min-width: 28px; }
+                QScrollBar:horizontal { height: 5px; background: transparent; margin: 0 2px; }
+                QScrollBar::handle:horizontal { background: rgba(15, 41, 71, 0.25); border-radius: 2.5px; min-width: 28px; }
                 QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; }
             """
         self.setStyleSheet(stylesheet)
+    def _sync_mobile_nav_icons(self, active_index):
+        for idx, (btn, icon_name) in getattr(self, '_mobile_nav_meta', {}).items():
+            color = '#143c79' if idx == active_index else '#64748b'
+            btn.setIcon(make_nav_icon(icon_name, color, 22))
     def eventFilter(self, obj, event):
         if event.type() == QEvent.Type.FocusIn and obj in self._rich_q_editors:
             self._active_q_editor = obj
@@ -897,6 +1158,7 @@ class App(QMainWindow):
             self.equation or self.text.toPlainText().strip() or self.extra.toPlainText().strip()
             or self.match.toPlainText().strip() or self.words_input.toPlainText().strip()
             or self.comp_passage.toPlainText().strip() or has_comp_q
+            or (self.kind.currentText() == 'Table' and self.table_editor.has_content())
             or self.image or self.clock.text().strip() or self.activity_items
         )
     def _mark_preview_dirty(self, refresh_desktop=True):
@@ -1097,9 +1359,18 @@ class App(QMainWindow):
 
     def update_type(self):
         kind = self.kind.currentText(); options = kind in ('MCQ','Multiple choice','Picture choice'); matching = kind == 'Match Columns'
-        self.extra_label.setVisible(options or matching); self.extra.setVisible(options or matching)
+        show_extra = options or matching
+        self.extra_label.setVisible(show_extra); self.extra.setVisible(show_extra)
         self.extra_label.setText('Options: one per line' if options else 'Column A: one item per line')
-        self.match_label.setVisible(matching); self.match.setVisible(matching); self.clock.setVisible(kind == 'Clock'); self.activity_group.setVisible(kind == 'Multi-column activity')
+        self.match_label.setVisible(matching); self.match.setVisible(matching)
+        if self.options_card is not None:
+            self.options_card.setVisible(show_extra)
+        is_clock = kind == 'Clock'
+        self.clock.setVisible(is_clock)
+        if self.clock_card is not None:
+            self.clock_card.setVisible(is_clock)
+        self.table_group.setVisible(kind == 'Table')
+        self.activity_group.setVisible(kind == 'Multi-column activity')
         self.words_group.setVisible(kind == 'Words / Sentences')
         is_comp = kind == 'Comprehension passage'
         if is_comp and not self.comp_items:
@@ -1165,7 +1436,7 @@ class App(QMainWindow):
         try:
             for k, field in self.fields.items(): self.exam[k] = field.text()
             self._enforce_locked_branding()
-            self.exam_id = self.library.save(self.exam, self.exam_id); self.status.setText('Saved locally'); self.timer.stop(); return True
+            self.exam_id = self.library.save(self.exam, self.exam_id); self.status.setText('Saved' if self._android else 'Saved locally'); self.timer.stop(); return True
         except Exception as exc:
             self.status.setText('Save failed'); QMessageBox.critical(self,'Could not save',str(exc)); return False
     def save_paper(self):
@@ -1351,7 +1622,9 @@ class App(QMainWindow):
                 item.setFlags(item.flags() | Qt.ItemFlag.ItemIsDropEnabled)
                 for q_idx, q in enumerate(sec.get('questions', [])):
                     question_count[0] += 1
-                    summary = (q.get('text') or q.get('passage') or q.get('equation') or ', '.join(q.get('words', [])) or '')
+                    tbl = q.get('table_data') if isinstance(q.get('table_data'), dict) else None
+                    tbl_summary = f"{tbl.get('rows', len(tbl.get('cells') or []))}×{tbl.get('cols', 0)} table" if tbl else ''
+                    summary = (q.get('text') or q.get('passage') or q.get('equation') or ', '.join(q.get('words', [])) or tbl_summary or '')
                     child = QTreeWidgetItem(item, [f"{q.get('type', 'Question')}: {summary[:70]}"])
                     child.setData(0, ITEM_DATA_ROLE, q)
                     child.setData(0, ITEM_KIND_ROLE, 'question')
@@ -1362,7 +1635,10 @@ class App(QMainWindow):
 
         add_section_nodes(self.exam['sections'], self.tree)
         self.outline_summary.setText(f"{section_count[0]} sections  ·  {question_count[0]} questions")
-        self.outline_hint.setText('Start by adding a section, then add your first question.' if not self.exam['sections'] else 'Drag to reorder, nest sections, or move questions. Double-click to edit.')
+        if self._android:
+            self.outline_hint.setText('Tap + Section to start building your paper.' if not self.exam['sections'] else 'Double-tap an item (or select and tap Edit) to modify it.')
+        else:
+            self.outline_hint.setText('Start by adding a section, then add your first question.' if not self.exam['sections'] else 'Drag to reorder, nest sections, or move questions. Double-click to edit.')
         self.header_title.setText(self.fields['test'].text().strip() or 'Untitled test')
         self.update_outline_actions(); self.loading=False
 
@@ -1508,6 +1784,7 @@ class App(QMainWindow):
         self.load_activity(data.get('activity_grid'))
         self.load_words(data)
         self.load_comprehension(data)
+        self.table_editor.set_data(data.get('table_data'))
         if kind in ('MCQ', 'Multiple choice', 'Picture choice'):
             set_rich_lines(self.extra, data.get('options', []), data.get('options_html'))
             self.match.clear()
@@ -1528,6 +1805,7 @@ class App(QMainWindow):
         self.remove_image()
         self.load_activity()
         self.load_words()
+        self.table_editor.reset()
         self.edit_item=None; self.text.clear(); self.load_comprehension(); self.extra.clear(); self.match.clear(); self.image=''; self.image_label.setText('No image'); self.clock.clear(); self.answer_style.setCurrentText('None'); self.answer_lines.setValue(3); self.save_q.setText('Add question'); self.editor_heading.setText('Create a question')
         for q_ed in self._rich_q_editors:
             q_ed.setCurrentCharFormat(QTextCharFormat())
@@ -1564,6 +1842,7 @@ class App(QMainWindow):
         if sec_path is None: QMessageBox.warning(self,'Section needed','Add a section first.'); return False
         kind=self.kind.currentText()
         words, words_html = [], []
+        table_data = None
         if kind == 'Words / Sentences':
             words, words_html = extract_rich_lines(self.words_input, drop_empty=True)
             if not words and not any('<img' in h.lower() for h in words_html):
@@ -1581,6 +1860,10 @@ class App(QMainWindow):
             ]
             if not comp_subs:
                 QMessageBox.warning(self, 'Questions needed', 'Add at least one sub-question for the passage.'); return False
+        elif kind == 'Table':
+            table_data = self.table_editor.get_data()
+            if not table_data.get('rows'):
+                QMessageBox.warning(self, 'Table needed', 'Add at least one row to the table.'); return False
         elif not self.text.toPlainText().strip() and not self.image and not self.equation and not self.activity_items:
             QMessageBox.warning(self,'Question needed','Enter a question, equation, image, or activity tiles.'); return False
         if kind == 'Clock' and self.clock.text().strip():
@@ -1627,6 +1910,8 @@ class App(QMainWindow):
             q['passage'] = self.comp_passage.toPlainText()
             q['passage_html'] = self.comp_passage.toHtml()
             q['subquestions'] = comp_subs
+        if kind == 'Table' and table_data is not None:
+            q['table_data'] = table_data
         target_questions = section_at(self.exam, sec_path).setdefault('questions', [])
         if self.edit_item:
             old_path, old_q = self.edit_item
@@ -1771,7 +2056,13 @@ class App(QMainWindow):
         self.load_paper_part()
     def export(self):
         if self.editor_has_content() and QMessageBox.question(self, 'Question draft', 'The question in the editor has not been added or updated. Export the saved paper anyway?') != QMessageBox.StandardButton.Yes: return
-        self.persist(); path,_=QFileDialog.getSaveFileName(self,'Export PDF',(self.exam.get('subject') or 'test')+'.pdf','PDF files (*.pdf)')
+        self.persist()
+        if self._android:
+            dlg = MobileExportDialog(self, self.exam, self.with_answers.isChecked())
+            dlg.exec()
+            self.with_answers.setChecked(dlg.answers_check.isChecked())
+            return
+        path,_=QFileDialog.getSaveFileName(self,'Export PDF',(self.exam.get('subject') or 'test')+'.pdf','PDF files (*.pdf)')
         if path:
             if not path.startswith('content://') and not path.lower().endswith('.pdf'): path += '.pdf'
             try: export_pdf(self.exam,path,self.with_answers.isChecked()); QMessageBox.information(self,'Exported',f'Saved to {path}')
