@@ -218,6 +218,17 @@ jobs:
             "platforms;android-35" \
             "build-tools;35.0.0" \
             "ndk;27.2.12479018"
+          # Buildozer 1.5.0 looks specifically for $ANDROID_SDK_ROOT/tools/bin/sdkmanager
+          if [ ! -x "$SDK_ROOT/tools/bin/sdkmanager" ]; then
+            CMDLINE_DIR="$(dirname "$(dirname "$SDKMANAGER")")"
+            if [ ! -e "$SDK_ROOT/tools" ] || [ -L "$SDK_ROOT/tools" ]; then
+              sudo ln -sfn "$CMDLINE_DIR" "$SDK_ROOT/tools"
+            else
+              sudo mkdir -p "$SDK_ROOT/tools/bin"
+              sudo ln -sfn "$SDKMANAGER" "$SDK_ROOT/tools/bin/sdkmanager"
+            fi
+          fi
+          "$SDK_ROOT/tools/bin/sdkmanager" --sdk_root="$SDK_ROOT" --version
           echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
           echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_ROOT=$SDK_ROOT/ndk/27.2.12479018" >> "$GITHUB_ENV"
@@ -231,9 +242,12 @@ jobs:
             build-essential \
             ccache \
             cmake \
+            gettext \
             git \
+            libbz2-dev \
             libffi-dev \
             libltdl-dev \
+            liblzma-dev \
             libncurses-dev \
             libsqlite3-dev \
             libssl-dev \
