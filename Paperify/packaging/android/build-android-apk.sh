@@ -119,7 +119,7 @@ app['title'] = 'Paperify'
 app['package.name'] = 'paperify'
 app['package.domain'] = 'org.paperify'
 app['version'] = app_version
-app['orientation'] = 'all'
+app['orientation'] = 'portrait, landscape'
 app['icon.filename'] = 'paperify/assets/icons/paperify.png'
 
 # Ensure bundled Urdu Nastaleeq & Revue brand fonts + SVG icon are packaged
@@ -137,9 +137,11 @@ if 'sqlite3' not in reqs:
 app['requirements'] = ','.join(reqs)
 
 app['android.api'] = '35'
-app['android.minapi'] = '26'
-app['android.ndk_api'] = '26'
+app.setdefault('android.minapi', '28')
+app.setdefault('android.ndk_api', app['android.minapi'])
 app['android.accept_sdk_license'] = 'True'
+if (Path(app.get('android.sdk_path', '')) / 'platforms' / 'android-35').is_dir():
+    app['android.skip_update'] = 'True'
 
 # Keep debug APK cleanly installable via sideload on Android devices
 cfg.setdefault('buildozer', {})
@@ -150,7 +152,7 @@ with spec_path.open('w', encoding='utf-8') as f:
     cfg.write(f)
 
 print('Patched buildozer.spec summary:')
-for key in ('title', 'package.name', 'package.domain', 'version', 'source.include_exts', 'requirements', 'orientation', 'icon.filename', 'android.api', 'android.minapi', 'android.archs', 'p4a.extra_args'):
+for key in ('title', 'package.name', 'package.domain', 'version', 'source.include_exts', 'requirements', 'orientation', 'icon.filename', 'android.api', 'android.minapi', 'android.ndk_api', 'android.skip_update', 'android.archs', 'p4a.bootstrap', 'p4a.branch', 'p4a.extra_args'):
     print(f'  {key} = {app.get(key, "")}')
 PY
 
