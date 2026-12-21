@@ -19,6 +19,7 @@ from .document import (
     body_key,
     bundled_school_logo,
     export_pdf,
+    extract_rich_lines,
     is_android,
     is_branding_locked,
     iter_sections,
@@ -29,6 +30,7 @@ from .document import (
     running_document,
     section_at,
     section_total_marks,
+    set_rich_lines,
 )
 from .paper_editor import PaperEditor
 from .layout_editor import ImageLayout
@@ -326,18 +328,18 @@ class App(QMainWindow):
         self.equation_button = QPushButton('Insert maths equation…')
         self.equation_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.equation_button.clicked.connect(self.edit_equation)
-        self.equation_button.setToolTip('Insert a MathLive equation exactly where the text cursor is.')
+        self.equation_button.setToolTip('Insert a maths equation at the cursor (works in questions, MCQ options, matching columns, and comprehension).')
         ql.addWidget(self.equation_button)
         self.extra_label = QLabel(); self.extra_label.setObjectName('fieldLabel'); ql.addWidget(self.extra_label)
-        self.extra = QTextEdit(); self.extra.setFont(self.urdu_ui_font); self.extra.setPlaceholderText('One item per line'); self.extra.setMinimumHeight(90); self.extra.setMaximumHeight(140); self.extra.setLayoutDirection(Qt.LayoutDirection.LayoutDirectionAuto); ql.addWidget(self.extra)
+        self.extra = PaperEditor(); self.extra.setFont(self.urdu_ui_font); self.extra.setPlaceholderText('One item per line — supports Insert maths equation… or inline $LaTeX$'); self.extra.setMinimumHeight(90); self.extra.setMaximumHeight(140); self.extra.setLayoutDirection(Qt.LayoutDirection.LayoutDirectionAuto); ql.addWidget(self.extra)
         self.match_label = QLabel('Column B · one item per line'); self.match_label.setObjectName('fieldLabel'); ql.addWidget(self.match_label)
-        self.match = QTextEdit(); self.match.setFont(self.urdu_ui_font); self.match.setPlaceholderText('One item per line'); self.match.setMinimumHeight(90); self.match.setMaximumHeight(140); self.match.setLayoutDirection(Qt.LayoutDirection.LayoutDirectionAuto); ql.addWidget(self.match)
+        self.match = PaperEditor(); self.match.setFont(self.urdu_ui_font); self.match.setPlaceholderText('One item per line — supports Insert maths equation… or inline $LaTeX$'); self.match.setMinimumHeight(90); self.match.setMaximumHeight(140); self.match.setLayoutDirection(Qt.LayoutDirection.LayoutDirectionAuto); ql.addWidget(self.match)
 
         self.words_group = QGroupBox('Words / Sentences')
         words_layout = QVBoxLayout(self.words_group)
         words_help = QLabel('Enter one word or phrase per line. Choose lines beside each word or a compact multi-column word list.')
         words_help.setObjectName('subtle'); words_help.setWordWrap(True); words_layout.addWidget(words_help)
-        self.words_input = QTextEdit(); self.words_input.setFont(self.urdu_ui_font); self.words_input.setPlaceholderText('One word or phrase per line'); self.words_input.setMinimumHeight(85); self.words_input.setMaximumHeight(140); self.words_input.setLayoutDirection(Qt.LayoutDirection.LayoutDirectionAuto); words_layout.addWidget(self.words_input)
+        self.words_input = PaperEditor(); self.words_input.setFont(self.urdu_ui_font); self.words_input.setPlaceholderText('One word or phrase per line'); self.words_input.setMinimumHeight(85); self.words_input.setMaximumHeight(140); self.words_input.setLayoutDirection(Qt.LayoutDirection.LayoutDirectionAuto); words_layout.addWidget(self.words_input)
         words_opts = QHBoxLayout(); words_layout.addLayout(words_opts)
         words_opts.addWidget(QLabel('Layout'))
         self.words_layout = QComboBox(); self.words_layout.addItems(['Word + sentence lines', 'Multi-column word list']); self.words_layout.currentIndexChanged.connect(self.update_words_mode); words_opts.addWidget(self.words_layout, 1)
@@ -367,7 +369,7 @@ class App(QMainWindow):
         comp_layout.addWidget(QLabel('Selected sub-question'))
         self.comp_q_text = PaperEditor(); self.comp_q_text.setFont(self.urdu_ui_font); self.comp_q_text.setPlaceholderText('Type the sub-question prompt here (supports Bold, Italic, Underline)'); self.comp_q_text.setLayoutDirection(Qt.LayoutDirection.LayoutDirectionAuto); self.comp_q_text.setMinimumHeight(68); self.comp_q_text.setMaximumHeight(110); self.comp_q_text.textChanged.connect(self.update_comp_question); comp_layout.addWidget(self.comp_q_text)
         comp_layout.addWidget(QLabel('MCQ options (optional · one per line)'))
-        self.comp_q_options = QTextEdit(); self.comp_q_options.setFont(self.urdu_ui_font); self.comp_q_options.setPlaceholderText('Leave blank for an open-ended question, or enter options one per line'); self.comp_q_options.setMinimumHeight(54); self.comp_q_options.setMaximumHeight(85); self.comp_q_options.setLayoutDirection(Qt.LayoutDirection.LayoutDirectionAuto); self.comp_q_options.textChanged.connect(self.update_comp_question); comp_layout.addWidget(self.comp_q_options)
+        self.comp_q_options = PaperEditor(); self.comp_q_options.setFont(self.urdu_ui_font); self.comp_q_options.setPlaceholderText('Leave blank for an open-ended question, or enter options one per line (supports equations & $LaTeX$)'); self.comp_q_options.setMinimumHeight(54); self.comp_q_options.setMaximumHeight(85); self.comp_q_options.setLayoutDirection(Qt.LayoutDirection.LayoutDirectionAuto); self.comp_q_options.textChanged.connect(self.update_comp_question); comp_layout.addWidget(self.comp_q_options)
         comp_ans = QHBoxLayout(); comp_layout.addLayout(comp_ans)
         comp_ans.addWidget(QLabel('Answer space'))
         self.comp_q_answer_style = QComboBox(); self.comp_q_answer_style.addItems(STYLES); self.comp_q_answer_style.currentTextChanged.connect(self.update_comp_question); comp_ans.addWidget(self.comp_q_answer_style, 1)
@@ -375,7 +377,11 @@ class App(QMainWindow):
         self.comp_q_answer_lines = QSpinBox(); self.comp_q_answer_lines.setRange(1, 20); self.comp_q_answer_lines.setValue(2); self.comp_q_answer_lines.valueChanged.connect(self.update_comp_question); comp_ans.addWidget(self.comp_q_answer_lines)
         ql.addWidget(self.comp_group)
 
-        for q_ed in (self.text, self.comp_passage, self.comp_q_text):
+        self._rich_q_editors = (
+            self.text, self.extra, self.match, self.words_input,
+            self.comp_passage, self.comp_q_text, self.comp_q_options,
+        )
+        for q_ed in self._rich_q_editors:
             q_ed.installEventFilter(self)
             q_ed.currentCharFormatChanged.connect(lambda _fmt, ed=q_ed: self._sync_question_format_buttons(ed))
 
@@ -545,7 +551,7 @@ class App(QMainWindow):
             """
         self.setStyleSheet(stylesheet)
     def eventFilter(self, obj, event):
-        if event.type() == QEvent.Type.FocusIn and obj in (self.text, self.comp_passage, self.comp_q_text):
+        if event.type() == QEvent.Type.FocusIn and obj in self._rich_q_editors:
             self._active_q_editor = obj
             self._sync_question_format_buttons(obj)
         return super().eventFilter(obj, event)
@@ -582,10 +588,9 @@ class App(QMainWindow):
         if sec_path is not None: self._select_section_path(sec_path)
         self.tabs.setCurrentIndex(1); self.text.setFocus()
     def edit_equation(self):
-        # PaperEditor owns MathLive and inserts the rendered equation at the
-        # current cursor, so maths is part of the sentence rather than a
-        # detached field below the question.
-        editor = self._active_q_editor if self._active_q_editor in (self.text, self.comp_q_text) else self.text
+        # PaperEditor owns MathLive / the Android formula pad and inserts the
+        # rendered equation at the current cursor across all question fields.
+        editor = self._active_q_editor if self._active_q_editor in self._rich_q_editors else self.text
         editor.edit_equation()
         self.equation = ''
         self.equation_image = ''
@@ -600,7 +605,10 @@ class App(QMainWindow):
 
     def editor_has_content(self):
         has_comp_q = any(
-            (sq.get('text') or '').strip() or any(str(o).strip() for o in sq.get('options', []))
+            (sq.get('text') or '').strip()
+            or '<img' in (sq.get('text_html') or '').lower()
+            or any(str(o).strip() for o in sq.get('options', []))
+            or any('<img' in str(h).lower() for h in sq.get('options_html', []))
             for sq in self.comp_items
         )
         return bool(
@@ -693,7 +701,7 @@ class App(QMainWindow):
 
     def load_words(self, data=None):
         data = data or {}
-        self.words_input.setPlainText('\n'.join(data.get('words', [])))
+        set_rich_lines(self.words_input, data.get('words', []), data.get('words_html'))
         layout = data.get('words_layout', 'word_lines')
         self.words_layout.setCurrentIndex(1 if layout == 'columns' else 0)
         self.words_numbered.setChecked(bool(data.get('words_numbered', True)))
@@ -730,7 +738,7 @@ class App(QMainWindow):
             self.comp_passage.setPlainText(data.get('passage', ''))
         subs = [copy.deepcopy(sq) for sq in (data.get('subquestions') or []) if isinstance(sq, dict)]
         if not subs and self.kind.currentText() == 'Comprehension passage':
-            subs = [{'text': '', 'text_html': '', 'options': [], 'answer_style': 'None', 'answer_lines': 2}]
+            subs = [{'text': '', 'text_html': '', 'options': [], 'options_html': [], 'answer_style': 'None', 'answer_lines': 2}]
         self.comp_items = subs
         self.comp_selected = 0 if self.comp_items else -1
         self._updating_comp = False
@@ -752,7 +760,7 @@ class App(QMainWindow):
                 self.comp_q_text.setHtml(item['text_html'])
             else:
                 self.comp_q_text.setPlainText(item.get('text', ''))
-            self.comp_q_options.setPlainText('\n'.join(item.get('options', [])))
+            set_rich_lines(self.comp_q_options, item.get('options', []), item.get('options_html'))
             self.comp_q_answer_style.setCurrentText(item.get('answer_style', 'None'))
             self.comp_q_answer_lines.setValue(max(1, min(20, int(item.get('answer_lines', 2)))))
         else:
@@ -768,7 +776,9 @@ class App(QMainWindow):
         item = self.comp_items[self.comp_selected]
         item['text'] = self.comp_q_text.toPlainText().replace('\ufffc', ' [equation] ')
         item['text_html'] = self.comp_q_text.toHtml()
-        item['options'] = [x for x in self.comp_q_options.toPlainText().splitlines() if x.strip()]
+        opt_plain, opt_html = extract_rich_lines(self.comp_q_options, drop_empty=True)
+        item['options'] = opt_plain
+        item['options_html'] = opt_html
         item['answer_style'] = self.comp_q_answer_style.currentText()
         item['answer_lines'] = self.comp_q_answer_lines.value()
         list_item = self.comp_list.item(self.comp_selected)
@@ -778,7 +788,7 @@ class App(QMainWindow):
     def add_comp_question(self):
         default_style = self.comp_q_answer_style.currentText() if self.comp_items else 'None'
         default_lines = self.comp_q_answer_lines.value() if self.comp_items else 2
-        self.comp_items.append({'text': '', 'text_html': '', 'options': [], 'answer_style': default_style, 'answer_lines': default_lines})
+        self.comp_items.append({'text': '', 'text_html': '', 'options': [], 'options_html': [], 'answer_style': default_style, 'answer_lines': default_lines})
         self._refresh_comp_list(len(self.comp_items) - 1)
         self.comp_q_text.setFocus()
 
@@ -1196,7 +1206,12 @@ class App(QMainWindow):
         self.load_activity(data.get('activity_grid'))
         self.load_words(data)
         self.load_comprehension(data)
-        self.extra.setPlainText('\n'.join(data.get('options',[]) if kind in ('MCQ','Multiple choice','Picture choice') else data.get('col_a',[]))); self.match.setPlainText('\n'.join(data.get('col_b',[])))
+        if kind in ('MCQ', 'Multiple choice', 'Picture choice'):
+            set_rich_lines(self.extra, data.get('options', []), data.get('options_html'))
+            self.match.clear()
+        else:
+            set_rich_lines(self.extra, data.get('col_a', []), data.get('col_a_html'))
+            set_rich_lines(self.match, data.get('col_b', []), data.get('col_b_html'))
         self.image=data.get('image','')
         try: img = QImage.fromData(base64.b64decode(self.image, validate=True))
         except (ValueError, TypeError): img = QImage()
@@ -1207,7 +1222,9 @@ class App(QMainWindow):
         self.remove_image()
         self.load_activity()
         self.load_words()
-        self.edit_item=None; self.text.clear(); self.text.setCurrentCharFormat(QTextCharFormat()); self.comp_passage.setCurrentCharFormat(QTextCharFormat()); self.comp_q_text.setCurrentCharFormat(QTextCharFormat()); self.load_comprehension(); self.extra.clear(); self.match.clear(); self.image=''; self.image_label.setText('No image'); self.clock.clear(); self.answer_style.setCurrentText('None'); self.answer_lines.setValue(3); self.save_q.setText('Add question'); self.editor_heading.setText('Create a question')
+        self.edit_item=None; self.text.clear(); self.load_comprehension(); self.extra.clear(); self.match.clear(); self.image=''; self.image_label.setText('No image'); self.clock.clear(); self.answer_style.setCurrentText('None'); self.answer_lines.setValue(3); self.save_q.setText('Add question'); self.editor_heading.setText('Create a question')
+        for q_ed in self._rich_q_editors:
+            q_ed.setCurrentCharFormat(QTextCharFormat())
         self._active_q_editor = self.text; self._sync_question_format_buttons(self.text)
     def attach_image(self):
         path,_=QFileDialog.getOpenFileName(self,'Choose image','','Images (*.png *.jpg *.jpeg *.bmp *.webp)')
@@ -1236,9 +1253,10 @@ class App(QMainWindow):
         sec_path = _as_path(self.section.currentData()) if sec_idx >= 0 else None
         if sec_path is None: QMessageBox.warning(self,'Section needed','Add a section first.'); return False
         kind=self.kind.currentText()
+        words, words_html = [], []
         if kind == 'Words / Sentences':
-            words = [w.strip() for w in self.words_input.toPlainText().splitlines() if w.strip()]
-            if not words:
+            words, words_html = extract_rich_lines(self.words_input, drop_empty=True)
+            if not words and not any('<img' in h.lower() for h in words_html):
                 QMessageBox.warning(self, 'Words needed', 'Enter at least one word or phrase.'); return False
         elif kind == 'Comprehension passage':
             self.update_comp_question()
@@ -1246,7 +1264,10 @@ class App(QMainWindow):
                 QMessageBox.warning(self, 'Passage needed', 'Enter the reading passage for this comprehension question.'); return False
             comp_subs = [
                 copy.deepcopy(sq) for sq in self.comp_items
-                if (sq.get('text') or '').strip() or sq.get('options') or '<img' in (sq.get('text_html') or '').lower()
+                if (sq.get('text') or '').strip()
+                or sq.get('options')
+                or any('<img' in str(h).lower() for h in sq.get('options_html', []))
+                or '<img' in (sq.get('text_html') or '').lower()
             ]
             if not comp_subs:
                 QMessageBox.warning(self, 'Questions needed', 'Add at least one sub-question for the passage.'); return False
@@ -1279,10 +1300,14 @@ class App(QMainWindow):
         question_html = self.text.toHtml()
         question_text = self.text.toPlainText().replace('\ufffc', ' [equation] ')
         q={'equation': self.equation, 'equation_image': self.equation_image, 'text_html': question_html, 'image_x': self.draft_layout.x, 'image_y': self.draft_layout.y, 'image_width': self.draft_layout.width_ratio, 'type':kind,'text':question_text,'image':self.image,'answer_style':self.answer_style.currentText(),'answer_lines':self.answer_lines.value(),'clock':self.clock.text(),'activity_grid': {'columns': self.activity_columns.value(), 'items': copy.deepcopy(self.activity_items)}}
-        if kind in ('Multiple choice','Picture choice'): q['options']=[x for x in self.extra.toPlainText().splitlines() if x.strip()]
-        if kind=='Match Columns': q['col_a']=self.extra.toPlainText().splitlines(); q['col_b']=self.match.toPlainText().splitlines()
+        if kind in ('Multiple choice','Picture choice'):
+            q['options'], q['options_html'] = extract_rich_lines(self.extra, drop_empty=True)
+        if kind=='Match Columns':
+            q['col_a'], q['col_a_html'] = extract_rich_lines(self.extra, drop_empty=False)
+            q['col_b'], q['col_b_html'] = extract_rich_lines(self.match, drop_empty=False)
         if kind == 'Words / Sentences':
             q['words'] = words
+            q['words_html'] = words_html
             q['words_layout'] = 'columns' if self.words_layout.currentIndex() == 1 else 'word_lines'
             q['words_numbered'] = self.words_numbered.isChecked()
             q['words_line_style'] = self.words_line_style.currentText()

@@ -30,11 +30,18 @@ _LATEX_SYMBOLS = (
     ('\\leq', '≤'), ('\\le', '≤'), ('\\geq', '≥'), ('\\ge', '≥'), ('\\neq', '≠'),
     ('\\ne', '≠'), ('\\approx', '≈'), ('\\equiv', '≡'), ('\\infty', '∞'),
     ('\\alpha', 'α'), ('\\beta', 'β'), ('\\gamma', 'γ'), ('\\delta', 'δ'),
-    ('\\theta', 'θ'), ('\\pi', 'π'), ('\\sigma', 'σ'), ('\\omega', 'ω'),
-    ('\\Delta', 'Δ'), ('\\Sigma', 'Σ'), ('\\Omega', 'Ω'), ('\\sum', '∑'),
-    ('\\prod', '∏'), ('\\int', '∫'), ('\\angle', '∠'), ('\\degree', '°'),
-    ('^\\circ', '°'), ('\\rightarrow', '→'), ('\\leftarrow', '←'), ('\\Rightarrow', '⇒'),
-    ('\\left', ''), ('\\right', ''), ('\\,', ' '), ('\\;', ' '), ('\\!', ''),
+    ('\\theta', 'θ'), ('\\lambda', 'λ'), ('\\mu', 'μ'), ('\\pi', 'π'),
+    ('\\sigma', 'σ'), ('\\phi', 'φ'), ('\\omega', 'ω'),
+    ('\\Delta', 'Δ'), ('\\Sigma', 'Σ'), ('\\Omega', 'Ω'), ('\\Pi', 'Π'),
+    ('\\sum', '∑'), ('\\prod', '∏'), ('\\int', '∫'),
+    ('\\angle', '∠'), ('\\triangle', '△'), ('\\perp', '⊥'), ('\\parallel', '∥'),
+    ('\\therefore', '∴'), ('\\because', '∵'),
+    ('\\notin', '∉'), ('\\in', '∈'), ('\\subset', '⊂'), ('\\subseteq', '⊆'),
+    ('\\cup', '∪'), ('\\cap', '∩'), ('\\emptyset', '∅'), ('\\forall', '∀'), ('\\exists', '∃'),
+    ('\\degree', '°'), ('^\\circ', '°'),
+    ('\\rightarrow', '→'), ('\\leftarrow', '←'), ('\\leftrightarrow', '↔'),
+    ('\\Rightarrow', '⇒'), ('\\Leftarrow', '⇐'), ('\\Leftrightarrow', '⇔'),
+    ('\\left', ''), ('\\right', ''), ('\\,', ' '), ('\\;', ' '), ('\\:', ' '), ('\\!', ''),
 )
 
 
@@ -87,6 +94,14 @@ def pretty_latex_text(source):
     text = normalise_mathlive_latex(source or '').strip()
     if not text:
         return 'Equation'
+    # Unwrap common text/style wrappers such as \text{cm}, \mathrm{m}, \mathbf{v}
+    for cmd in ('\\operatorname', '\\mathbf', '\\mathrm', '\\mathit', '\\text'):
+        while cmd in text:
+            idx = text.find(cmd)
+            arg, after = _latex_atom(text, idx + len(cmd))
+            if not arg:
+                break
+            text = text[:idx] + arg + text[after:]
     # Convert \frac{a}{b} -> (a)/(b) or a/b
     while '\\frac' in text:
         idx = text.find('\\frac')
@@ -116,18 +131,19 @@ def pretty_latex_text(source):
 
 
 def _plain_equation_image(source):
-    """Pure-Qt readable math renderer (used on Android and as desktop fallback)."""
-    font = QFont('DejaVu Sans', 16)
+    """Pure-Qt 3x-DPI readable math renderer (used on Android and as desktop fallback)."""
+    font = QFont('DejaVu Sans', 36)
     font.setItalic(False)
     metrics = QFontMetrics(font)
     text = pretty_latex_text(source)
-    width = min(1600, max(80, metrics.horizontalAdvance(text) + 24))
-    image = QImage(width, max(40, metrics.height() + 16), QImage.Format.Format_ARGB32)
+    width = min(2400, max(90, metrics.horizontalAdvance(text) + 32))
+    height = max(64, metrics.height() + 20)
+    image = QImage(width, height, QImage.Format.Format_ARGB32)
     image.fill(Qt.GlobalColor.transparent)
     painter = QPainter(image)
     painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
     painter.setFont(font); painter.setPen(QColor('#17222c'))
-    painter.drawText(12, 8 + metrics.ascent(), text)
+    painter.drawText(16, 10 + metrics.ascent(), text)
     painter.end()
     return image
 
@@ -220,7 +236,10 @@ class EquationDialog(QDialog):
             return
         try:
             img = render_equation(text)
-            self.preview_label.setPixmap(QPixmap.fromImage(img))
+            pm = QPixmap.fromImage(img)
+            if pm.width() > 460 or pm.height() > 48:
+                pm = pm.scaled(460, 48, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+            self.preview_label.setPixmap(pm)
         except ValueError as exc:
             self.preview_label.setPixmap(QPixmap())
             self.preview_label.setText(str(exc))

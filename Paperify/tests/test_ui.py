@@ -673,3 +673,56 @@ class WorkflowTests(unittest.TestCase):
                         dlg.close()
             finally:
                 mw.close()
+
+    def test_inline_equations_in_mcq_options_and_matching_survive_save_edit_and_preview(self):
+        w = self.window
+        w.exam['sections'] = [{'name': 'Math', 'questions': []}]
+        w.rebuild()
+        w.kind.setCurrentText('Multiple choice')
+        w.text.setPlainText('Which fraction equals one half?')
+
+        # Insert equation-only and mixed-text equations directly inside MCQ options
+        w._active_q_editor = w.extra
+        w.extra.insert_equation(r'\frac{1}{2}')
+        w.extra.insertPlainText('\nValue: ')
+        w.extra.insert_equation(r'\frac{3}{4}')
+        w.extra.insertPlainText('\n')
+        w.extra.insertPlainText(r'$\sqrt{4}$')
+        w.extra.insertPlainText('\nNone of these')
+
+        self.assertTrue(w.save_question())
+        saved = w.exam['sections'][0]['questions'][0]
+        self.assertEqual(len(saved['options']), 4)
+        self.assertEqual(len(saved['options_html']), 4)
+        self.assertIn('<img', saved['options_html'][0].lower())
+        self.assertIn('<img', saved['options_html'][1].lower())
+        self.assertIn(r'$\frac{1}{2}$', saved['options'][0])
+
+        # Preview must preserve all 3 rendered equations AND all 4 option labels
+        w.tabs.setCurrentIndex(2)
+        preview_html = w.preview.toHtml()
+        self.assertIn(r'Equation: \frac{1}{2}', preview_html)
+        self.assertIn(r'Equation: \frac{3}{4}', preview_html)
+        self.assertIn(r'Equation: \sqrt{4}', preview_html)
+        for label in ('A.', 'B.', 'C.', 'D.', 'Value:', 'None of these'):
+            self.assertIn(label, w.preview.toPlainText())
+
+        # Reopening the saved MCQ for editing must restore inline equation images in self.extra
+        q_item = w.tree.topLevelItem(0).child(0)
+        w.tree.setCurrentItem(q_item)
+        w.edit_selected()
+        reloaded_html = w.extra.toHtml()
+        self.assertIn(r'Equation: \frac{1}{2}', reloaded_html)
+        self.assertIn(r'Equation: \frac{3}{4}', reloaded_html)
+        self.assertIn('Value:', w.extra.toPlainText())
+        self.assertIn('None of these', w.extra.toPlainText())
+
+        # Re-saving after edit must keep every inline equation intact
+        self.assertTrue(w.save_question())
+        resaved = w.exam['sections'][0]['questions'][0]
+        self.assertEqual(len(resaved['options']), 4)
+        self.assertIn('<img', resaved['options_html'][0].lower())
+        self.assertIn('<img', resaved['options_html'][1].lower())
+        self.assertIn(r'$\sqrt{4}$', resaved['options'][2])
+
+

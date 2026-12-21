@@ -156,24 +156,166 @@ def answer_guide(kind, count=1):
     return image
 
 
-def choice_grid(options, font, content_width):
+_INLINE_LATEX_RE = re.compile(
+    r'\$\$(.+?)\$\$'
+    r'|\\\[(.+?)\\\]'
+    r'|\\\((.+?)\\\)'
+    r'|(?<!\\)\$(?!\s)((?:[^$\\]|\\.)+?)(?<!\s)\$',
+    flags=re.DOTALL,
+)
+_HTML_TAG_RE = re.compile(r'(<[^>]+>)')
+_IMG_WIDTH_RE = re.compile(r'<img\b[^>]*\bwidth=["\']?(\d+(?:\.\d+)?)', flags=re.IGNORECASE)
+
+
+def _strip_html_tags(fragment):
+    text = re.sub(r'<br\s*/?>', '\n', str(fragment or ''), flags=re.IGNORECASE)
+    return html.unescape(_HTML_TAG_RE.sub('', text))
+
+
+def _extract_inline_fragment(block_html):
+    """Extract clean inline HTML (text, spans, inline <img>) from a single QTextEdit block."""
+    raw = str(block_html or '')
+    frag = re.search(r'<!--StartFragment-->(.*?)<!--EndFragment-->', raw, flags=re.DOTALL)
+    if frag:
+        inner = frag.group(1)
+    else:
+        body = re.search(r'<body[^>]*>(.*)</body>', raw, flags=re.IGNORECASE | re.DOTALL)
+        inner = body.group(1) if body else raw
+    inner = inner.strip()
+    inner = re.sub(r'^<p(?:\s[^>]*)?>', '', inner, count=1, flags=re.IGNORECASE)
+    inner = re.sub(r'</p>\s*$', '', inner, count=1, flags=re.IGNORECASE)
+    inner = re.sub(r'^<br\s*/?>$', '', inner.strip(), flags=re.IGNORECASE)
+    return inner.strip()
+
+
+def _block_plain_with_equations(block):
+    """Return a block's plain text with inline equation images preserved as $latex$."""
+    parts = []
+    it = block.begin()
+    while not it.atEnd():
+        frag = it.fragment()
+        if frag.isValid():
+            fmt = frag.charFormat()
+            if fmt.isImageFormat():
+                alt = fmt.toImageFormat().stringProperty(QTextFormat.Property.ImageAltText) or ''
+                if alt.startswith('Equation: '):
+                    parts.append(f'${alt.removeprefix("Equation: ")}$')
+                elif alt:
+                    parts.append(f'[{alt}]')
+                else:
+                    parts.append('[equation]')
+            else:
+                parts.append(frag.text().replace('\ufffc', '[equation]'))
+        it += 1
+    return ''.join(parts)
+
+
+def extract_rich_lines(editor, drop_empty=True):
+    """Extract per-line (plain_lines, html_lines) from a QTextEdit without losing inline equations."""
+    plain_lines, html_lines = [], []
+    block = editor.document().begin()
+    while block.isValid():
+        plain = _block_plain_with_equations(block)
+        cursor = QTextCursor(block)
+        cursor.movePosition(QTextCursor.MoveOperation.StartOfBlock)
+        cursor.movePosition(QTextCursor.MoveOperation.EndOfBlock, QTextCursor.MoveMode.KeepAnchor)
+        line_html = _extract_inline_fragment(cursor.selection().toHtml())
+        has_content = bool(plain.strip()) or '<img' in line_html.lower()
+        if has_content or not drop_empty:
+            plain_lines.append(plain.strip() if drop_empty else plain)
+            html_lines.append(line_html if has_content else '')
+        block = block.next()
+    if not drop_empty:
+        while plain_lines and not plain_lines[-1].strip() and '<img' not in html_lines[-1].lower():
+            plain_lines.pop()
+            html_lines.pop()
+    return plain_lines, html_lines
+
+
+def set_rich_lines(editor, plain_lines, html_lines=None):
+    """Restore per-line rich HTML (including inline equation images) into a QTextEdit."""
+    plain_lines = list(plain_lines or [])
+    html_lines = list(html_lines or [])
+    if html_lines and any(str(item or '').strip() for item in html_lines):
+        count = max(len(plain_lines), len(html_lines))
+        paragraphs = []
+        for idx in range(count):
+            rich = str(html_lines[idx]) if idx < len(html_lines) else ''
+            plain = str(plain_lines[idx]) if idx < len(plain_lines) else ''
+            body = rich if (rich.strip() or '<img' in rich.lower()) else esc(plain)
+            paragraphs.append(f'<p style="margin:0">{body or "<br />"}</p>')
+        editor.setHtml('<html><body>' + ''.join(paragraphs) + '</body></html>')
+    else:
+        editor.setPlainText('\n'.join(plain_lines))
+
+
+def render_inline_latex(html_fragment, resources=None):
+    """Render inline LaTeX ($...$, $$...$$, \\(...\\), \\[...\\]) inside HTML text nodes to images."""
+    source = str(html_fragment or '')
+    if '$' not in source and '\\(' not in source and '\\[' not in source:
+        return source
+
+    from .equations import render_equation
+
+    def replace_match(match):
+        raw = next((grp for grp in match.groups() if grp is not None), '')
+        latex = html.unescape(raw).strip()
+        if not latex or '$' in latex:
+            return match.group(0)
+        try:
+            formula = render_equation(latex)
+        except Exception:
+            return match.group(0)
+        if formula.isNull():
+            return match.group(0)
+        scale = min(1 / 3, 680 / max(1, formula.width()), 210 / max(1, formula.height()))
+        width = max(1, round(formula.width() * scale))
+        height = max(1, round(formula.height() * scale))
+        if resources is not None:
+            name = f'inline-eq-{len(resources)}'
+            resources.append((name, formula))
+            src = name
+        else:
+            src = image_url(formula)
+        return f'<img src="{src}" alt="Equation: {esc(latex)}" width="{width}" height="{height}">'
+
+    segments = _HTML_TAG_RE.split(source)
+    for idx in range(0, len(segments), 2):
+        seg = segments[idx]
+        if seg and ('$' in seg or '\\(' in seg or '\\[' in seg):
+            segments[idx] = _INLINE_LATEX_RE.sub(replace_match, seg)
+    return ''.join(segments)
+
+
+def choice_grid(options, font, content_width, options_html=None, resources=None):
     """Pack labelled choices into quarter-page slots in reading order."""
     metrics = QFontMetricsF(font)
+    options = list(options or [])
+    options_html = list(options_html or [])
+    count = max(len(options), len(options_html))
     rows = []
     row = []
     used = 0
-    for index, option in enumerate(options):
-        if not option.strip():
+    for index in range(count):
+        plain = str(options[index]) if index < len(options) else ''
+        rich = str(options_html[index]) if index < len(options_html) else ''
+        has_rich = bool(rich) and ('<img' in rich.lower() or bool(_strip_html_tags(rich).strip()))
+        if not plain.replace('\ufffc', '').strip() and not has_rich:
             continue
-        label = f'{chr(65 + index)}. {option}'
-        width = max(metrics.horizontalAdvance(line) for line in label.splitlines())
+        letter = chr(65 + index) if index < 26 else str(index + 1)
+        rendered_html = render_inline_latex(rich if has_rich else esc(plain), resources)
+        visible_text = _strip_html_tags(rendered_html)
+        text_lines = (f'{letter}. {visible_text}').splitlines() or [f'{letter}. ']
+        text_width = max(metrics.horizontalAdvance(line) for line in text_lines)
+        img_width = sum(float(w) + 4 for w in _IMG_WIDTH_RE.findall(rendered_html))
+        width = text_width + img_width
         # Reserve cell padding and a gutter even for choices that nearly fit.
         span = min(4, max(1, math.ceil((width + 12) * 4 / content_width)))
         if used + span > 4:
             rows.append(row)
             row = []
             used = 0
-        row.append((option, label, span))
+        row.append((visible_text or plain, letter, rendered_html, span))
         used += span
     if row:
         rows.append(row)
@@ -182,15 +324,14 @@ def choice_grid(options, font, content_width):
 
     parts = ['<table width="100%" cellspacing="0" cellpadding="2">']
     for row in rows:
-        spare = 4 - sum(span for _, _, span in row)
+        spare = 4 - sum(span for _, _, _, span in row)
         parts.append('<tr>')
-        for index, (option, label, span) in enumerate(row):
+        for index, (dir_sample, letter, rendered_html, span) in enumerate(row):
             # Give spare slots to this row's choices, including a lone long answer.
             span += spare // len(row) + (index < spare % len(row))
-            letter, _, rest = label.partition('. ')
-            formatted = f'<b>{esc(letter)}.</b> {esc(rest)}' if rest else esc(label)
+            formatted = f'<b>{esc(letter)}.</b> {rendered_html}'
             parts.append(f'<td colspan="{span}" width="{span * 25}%" valign="top">'
-                         f'<p dir="{direction(option)}" style="margin:0">{formatted}</p></td>')
+                         f'<p dir="{direction(dir_sample)}" style="margin:0">{formatted}</p></td>')
         parts.append('</tr>')
     parts.append('</table>')
     return ''.join(parts)
@@ -354,7 +495,7 @@ def _inject_prefix_in_rich_fragment(fragment, prefix, first_top=10, first_bottom
     return head
 
 
-def question_markup(question, number, anchor=None, fallback_text=''):
+def question_markup(question, number, anchor=None, fallback_text='', resources=None):
     """Return saved rich question content with a bold number in the first line.
 
     Rich question HTML is generated by QTextEdit and can include an inline
@@ -366,15 +507,25 @@ def question_markup(question, number, anchor=None, fallback_text=''):
     marker = f'<a name="question-{anchor}"><b>{number}.</b></a> '
     if not rich or (not plain.strip() and '<img' not in rich.lower()):
         text = plain or fallback_text
-        return f'<p dir="{direction(text)}" style="margin-top:10px; margin-bottom:4px">{marker}{esc(text)}</p>'
-    fragment = _extract_body_fragment(rich)
+        return f'<p dir="{direction(text)}" style="margin-top:10px; margin-bottom:4px">{marker}{render_inline_latex(esc(text), resources)}</p>'
+    fragment = render_inline_latex(_extract_body_fragment(rich), resources)
     return _inject_prefix_in_rich_fragment(fragment, marker, first_top=10, first_bottom=4)
 
 
 def words_sentences_html(question, content_width, answers, resources):
     """Render word-and-lines rows or a compact multi-column word list."""
-    words = [str(w).strip() for w in (question.get('words') or []) if str(w).strip()]
-    if not words:
+    raw_words = list(question.get('words') or [])
+    raw_html = list(question.get('words_html') or [])
+    items = []
+    for idx in range(max(len(raw_words), len(raw_html))):
+        plain = str(raw_words[idx]).strip() if idx < len(raw_words) else ''
+        rich = str(raw_html[idx]).strip() if idx < len(raw_html) else ''
+        has_rich = bool(rich) and ('<img' in rich.lower() or bool(_strip_html_tags(rich).strip()))
+        if not plain and not has_rich:
+            continue
+        rendered = render_inline_latex(rich if has_rich else esc(plain), resources)
+        items.append((_strip_html_tags(rendered) or plain, rendered))
+    if not items:
         return ''
     layout_mode = question.get('words_layout', 'word_lines')
     numbered = question.get('words_numbered', True)
@@ -387,9 +538,9 @@ def words_sentences_html(question, content_width, answers, resources):
         lines_per_word = max(1, min(6, int(question.get('words_lines_per_word', 2))))
         guide_width = max(220, round(content_width * .72))
         parts = ['<table width="100%" cellspacing="0" cellpadding="6" style="border-collapse:collapse; margin-top:4px; margin-bottom:4px">']
-        for idx, word in enumerate(words, 1):
-            label = f'<b>{idx}.</b> {esc(word)}' if numbered else f'<b>{esc(word)}</b>'
-            w_dir = direction(word)
+        for idx, (word_plain, word_html) in enumerate(items, 1):
+            label = f'<b>{idx}.</b> {word_html}' if numbered else f'<b>{word_html}</b>'
+            w_dir = direction(word_plain)
             word_cell = f'<td width="24%" valign="top"><p dir="{w_dir}" style="margin:6px 0 2px">{label}</p></td>'
             guides = ''.join(answer_blocks_html(style, lines_per_word, resources, guide_width=guide_width))
             line_cell = f'<td width="76%" valign="top">{guides}</td>'
@@ -397,17 +548,17 @@ def words_sentences_html(question, content_width, answers, resources):
         parts.append('</table>')
         return ''.join(parts)
 
-    col_count = min(cols, len(words))
+    col_count = min(cols, len(items))
     cell_width = 100 // col_count
-    rtl_majority = sum(1 for w in words if direction(w) == 'rtl') > len(words) / 2
+    rtl_majority = sum(1 for w_plain, _ in items if direction(w_plain) == 'rtl') > len(items) / 2
     parts = ['<table width="100%" cellspacing="0" cellpadding="5" bgcolor="#f8fafc" style="border-collapse:collapse; border:1px solid #c5d2dc; margin-top:4px; margin-bottom:6px">']
-    for row_start in range(0, len(words), col_count):
-        chunk = words[row_start:row_start + col_count]
+    for row_start in range(0, len(items), col_count):
+        chunk = items[row_start:row_start + col_count]
         cells = []
-        for offset, word in enumerate(chunk):
+        for offset, (word_plain, word_html) in enumerate(chunk):
             idx = row_start + offset + 1
-            label = f'<b>{idx}.</b> {esc(word)}' if numbered else esc(word)
-            cells.append(f'<td width="{cell_width}%" valign="middle" style="border:1px solid #dce5ec"><p dir="{direction(word)}" style="margin:0">{label}</p></td>')
+            label = f'<b>{idx}.</b> {word_html}' if numbered else word_html
+            cells.append(f'<td width="{cell_width}%" valign="middle" style="border:1px solid #dce5ec"><p dir="{direction(word_plain)}" style="margin:0">{label}</p></td>')
         for _ in range(col_count - len(chunk)):
             cells.append(f'<td width="{cell_width}%" style="border:1px solid #dce5ec">&nbsp;</td>')
         if rtl_majority:
@@ -423,11 +574,11 @@ def comprehension_html(question, font, content_width, answers, resources):
     passage_html = str(question.get('passage_html') or '')
     passage_plain = str(question.get('passage') or '')
     if passage_html.strip() and (passage_plain.strip() or '<img' in passage_html.lower()):
-        passage_body = _extract_body_fragment(passage_html)
+        passage_body = render_inline_latex(_extract_body_fragment(passage_html), resources)
         passage_body = passage_body.replace('margin-top:0px', 'margin-top:3px').replace('margin-bottom:0px', 'margin-bottom:4px')
     elif passage_plain.strip():
         passage_body = ''.join(
-            f'<p dir="{direction(line)}" style="margin:3px 0">{esc(line) if line.strip() else "&nbsp;"}</p>'
+            f'<p dir="{direction(line)}" style="margin:3px 0">{render_inline_latex(esc(line), resources) if line.strip() else "&nbsp;"}</p>'
             for line in passage_plain.splitlines()
         )
     else:
@@ -445,19 +596,26 @@ def comprehension_html(question, font, content_width, answers, resources):
     for idx, sub in enumerate(subquestions):
         sub_plain = str(sub.get('text') or '')
         sub_html = str(sub.get('text_html') or '')
-        sub_options = [str(o) for o in (sub.get('options') or []) if str(o).strip()]
-        if not sub_plain.strip() and not sub_options and '<img' not in sub_html.lower():
+        sub_options = list(sub.get('options') or [])
+        sub_options_html = list(sub.get('options_html') or [])
+        has_sub_options = any(str(o).strip() for o in sub_options) or any(
+            '<img' in str(h).lower() or _strip_html_tags(h).strip() for h in sub_options_html
+        )
+        if not sub_plain.strip() and not has_sub_options and '<img' not in sub_html.lower():
             continue
         label = f'({chr(97 + idx)})' if idx < 26 else f'({idx + 1})'
         marker = f'<b>{label}</b> '
         if sub_html.strip() and (sub_plain.strip() or '<img' in sub_html.lower()):
-            prompt_html = _inject_prefix_in_rich_fragment(_extract_body_fragment(sub_html), marker, first_top=4, first_bottom=3)
+            prompt_html = _inject_prefix_in_rich_fragment(
+                render_inline_latex(_extract_body_fragment(sub_html), resources),
+                marker, first_top=4, first_bottom=3,
+            )
         else:
-            prompt_html = f'<p dir="{direction(sub_plain)}" style="margin-top:4px; margin-bottom:3px">{marker}{esc(sub_plain)}</p>'
+            prompt_html = f'<p dir="{direction(sub_plain)}" style="margin-top:4px; margin-bottom:3px">{marker}{render_inline_latex(esc(sub_plain), resources)}</p>'
 
         inner = [prompt_html]
-        if sub_options:
-            inner.append(choice_grid(sub_options, font, sub_width))
+        if has_sub_options:
+            inner.append(choice_grid(sub_options, font, sub_width, options_html=sub_options_html, resources=resources))
         if answers:
             inner.extend(answer_blocks_html(sub.get('answer_style', 'None'), sub.get('answer_lines', 2), resources, guide_width=sub_width))
 
@@ -687,7 +845,7 @@ def make_document(exam, answers=True, content_width=680, portable=False):
             question_id = section_anchor_id(path, index)
             typ = q.get('type', '')
             fallback = 'Read the passage and answer the questions below:' if typ == 'Comprehension passage' else ''
-            parts.append(question_markup(q, index, question_id, fallback_text=fallback))
+            parts.append(question_markup(q, index, question_id, fallback_text=fallback, resources=resources))
             # Legacy papers stored formulae separately. New papers have them
             # in text_html and must not be duplicated below the question.
             if q.get('equation') and 'Equation:' not in q.get('text_html', ''):
@@ -714,7 +872,7 @@ def make_document(exam, answers=True, content_width=680, portable=False):
                         parts.append(f'<p style="margin-top:{y:.0f}px; margin-left:{offset:.0f}px"><img src="{name}" width="{max(1, round(width))}" height="{max(1, round(height))}"></p>')
                 except (ValueError, TypeError): pass
             if typ in ('MCQ', 'Multiple choice', 'Picture choice'):
-                parts.append(choice_grid(q.get('options', []), doc.defaultFont(), content_width))
+                parts.append(choice_grid(q.get('options', []), doc.defaultFont(), content_width, options_html=q.get('options_html'), resources=resources))
             elif typ == 'Words / Sentences':
                 parts.append(words_sentences_html(q, content_width, answers, resources))
             elif typ == 'Comprehension passage':
@@ -722,11 +880,22 @@ def make_document(exam, answers=True, content_width=680, portable=False):
             elif typ == 'Multi-column activity':
                 parts.append(activity_grid_html(q.get('activity_grid'), resources))
             elif typ == 'Match Columns':
-                left, right = q.get('col_a', []), q.get('col_b', [])
+                left, right = list(q.get('col_a', [])), list(q.get('col_b', []))
+                left_html, right_html = list(q.get('col_a_html') or []), list(q.get('col_b_html') or [])
+                row_count = max(len(left), len(right), len(left_html), len(right_html))
                 parts.append('<table width="100%" cellspacing="8">')
-                for i in range(max(len(left), len(right))):
-                    a = left[i] if i < len(left) else ''; b = right[i] if i < len(right) else ''
-                    parts.append(f'<tr><td width="44%" dir="{direction(a)}">{esc(a)}</td><td width="12%">&nbsp;</td><td width="44%" dir="{direction(b)}">{esc(b)}</td></tr>')
+                for i in range(row_count):
+                    a = left[i] if i < len(left) else ''
+                    b = right[i] if i < len(right) else ''
+                    ah = left_html[i] if i < len(left_html) else ''
+                    bh = right_html[i] if i < len(right_html) else ''
+                    a_has_rich = bool(ah) and ('<img' in ah.lower() or bool(_strip_html_tags(ah).strip()))
+                    b_has_rich = bool(bh) and ('<img' in bh.lower() or bool(_strip_html_tags(bh).strip()))
+                    a_cell = render_inline_latex(ah if a_has_rich else esc(a), resources)
+                    b_cell = render_inline_latex(bh if b_has_rich else esc(b), resources)
+                    a_dir = direction(_strip_html_tags(a_cell) or a)
+                    b_dir = direction(_strip_html_tags(b_cell) or b)
+                    parts.append(f'<tr><td width="44%" dir="{a_dir}">{a_cell}</td><td width="12%">&nbsp;</td><td width="44%" dir="{b_dir}">{b_cell}</td></tr>')
                 parts.append('</table>')
             elif typ == 'Clock':
                 clock = q.get('clock', '')

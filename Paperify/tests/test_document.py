@@ -545,3 +545,69 @@ class DocumentTests(unittest.TestCase):
         self.assertFalse(img.isNull())
         self.assertGreater(img.width(), 20)
         self.assertGreater(img.height(), 10)
+
+    def test_latex_and_inline_equations_in_mcq_options_matching_and_comprehension(self):
+        from paperify.document import render_inline_latex
+
+        # Inline LaTeX delimiters render to equation images while currency stays plain text
+        currency = render_inline_latex('Costs $5 and $10 total.')
+        self.assertNotIn('<img', currency)
+        self.assertIn('$5 and $10', currency)
+
+        mixed = render_inline_latex(r'Solve $x^2 + 1$ and \(\frac{3}{4}\) and \[\sqrt{16}\].')
+        self.assertEqual(mixed.count('<img'), 3)
+        self.assertIn(r'Equation: x^2 + 1', mixed)
+        self.assertIn(r'Equation: \frac{3}{4}', mixed)
+        self.assertIn(r'Equation: \sqrt{16}', mixed)
+
+        # MCQ options with inline LaTeX + rich HTML equation-only options never disappear
+        exam = {
+            'test': 'Math MCQ & Matching',
+            'sections': [{
+                'name': 'Section A',
+                'questions': [
+                    {
+                        'type': 'Multiple choice',
+                        'text': r'Find the value of $\frac{1}{2} + \frac{1}{4}$:',
+                        'options': [r'$\frac{3}{4}$', r'\(\frac{2}{4}\)', r'$x^2 + 1$', 'None of these'],
+                    },
+                    {
+                        'type': 'Match Columns',
+                        'text': 'Match each expression with its value:',
+                        'col_a': [r'$\sqrt{9}$', r'$2^3$'],
+                        'col_b': ['3', '8'],
+                    },
+                    {
+                        'type': 'Comprehension passage',
+                        'text': 'Read and solve:',
+                        'passage': r'Given $f(x) = x^2$.',
+                        'subquestions': [{
+                            'text': r'What is $f(3)$?',
+                            'options': [r'$3^2$', r'$\sqrt{9}$'],
+                        }],
+                    },
+                ],
+            }],
+        }
+        doc = make_document(exam, portable=True)
+        html_out = doc.toHtml()
+        # Every LaTeX expression must render as an inline image, not disappear
+        self.assertIn(r'Equation: \frac{1}{2} + \frac{1}{4}', html_out)
+        self.assertIn(r'Equation: \frac{3}{4}', html_out)
+        self.assertIn(r'Equation: \frac{2}{4}', html_out)
+        self.assertIn(r'Equation: x^2 + 1', html_out)
+        self.assertIn(r'Equation: \sqrt{9}', html_out)
+        self.assertIn(r'Equation: 2^3', html_out)
+        self.assertIn(r'Equation: f(x) = x^2', html_out)
+        self.assertIn(r'Equation: 3^2', html_out)
+        self.assertIn('data:image/png;base64,', html_out)
+        # All 4 MCQ labels A., B., C., D. present
+        plain = doc.toPlainText()
+        for label in ('A.', 'B.', 'C.', 'D.', 'None of these'):
+            self.assertIn(label, plain)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pdf_path = Path(tmp) / 'math_mcq.pdf'
+            export_pdf(exam, pdf_path)
+            self.assertTrue(pdf_path.read_bytes().startswith(b'%PDF'))
+
