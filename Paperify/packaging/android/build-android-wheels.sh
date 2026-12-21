@@ -235,17 +235,17 @@ ANDROID_API_VERSION="android-35" "${WHEEL_VENV}/bin/python" setup.py bdist_wheel
     --python-target-path="${PYTHON_TARGET}" \
     --plat-name="android_${PLAT_NAME}"
 
-BUILT_SHIBOKEN="$(find dist dist_android -maxdepth 2 -type f -iname "shiboken6-*android_${PLAT_NAME}*.whl" 2>/dev/null | sort | tail -n 1)"
-BUILT_PYSIDE="$(find dist dist_android -maxdepth 2 -type f -iname "PySide6-*android_${PLAT_NAME}*.whl" 2>/dev/null | sort | tail -n 1)"
+BUILT_SHIBOKEN="$(find . -maxdepth 3 -type f -iname "shiboken6-*android_${PLAT_NAME}*.whl" | sort | tail -n 1 || true)"
+BUILT_PYSIDE="$(find . -maxdepth 3 -type f -iname "PySide6-*android_${PLAT_NAME}*.whl" | sort | tail -n 1 || true)"
 
 if [[ -z "${BUILT_SHIBOKEN}" || ! -f "${BUILT_SHIBOKEN}" ]]; then
     echo "ERROR: Built shiboken6 wheel not found for android_${PLAT_NAME}" >&2
-    find dist dist_android -maxdepth 2 -type f 2>/dev/null || true
+    find . -maxdepth 3 -type f -name "*.whl" || true
     exit 1
 fi
 if [[ -z "${BUILT_PYSIDE}" || ! -f "${BUILT_PYSIDE}" ]]; then
     echo "ERROR: Built PySide6 wheel not found for android_${PLAT_NAME}" >&2
-    find dist dist_android -maxdepth 2 -type f 2>/dev/null || true
+    find . -maxdepth 3 -type f -name "*.whl" || true
     exit 1
 fi
 
