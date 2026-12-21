@@ -384,7 +384,7 @@ class MobileExportDialog(QDialog):
         self.export_btn = QPushButton('Save PDF')
         self.export_btn.setObjectName('primaryButton')
         self.export_btn.setIcon(make_nav_icon('pdf', '#ffffff', 18))
-        self.export_btn.clicked.connect(self.run_export)
+        self.export_btn.clicked.connect(lambda _checked=False: self.run_export())
         self.close_btn = QPushButton('Close')
         self.close_btn.clicked.connect(self.accept)
         btn_row.addWidget(self.export_btn, 2)
@@ -395,6 +395,8 @@ class MobileExportDialog(QDialog):
         """Render the PDF directly to a guaranteed-writable local file without hanging."""
         from .document import export_pdf
 
+        if isinstance(target_path, bool):
+            target_path = None
         self.status_card.show()
         self.export_btn.setEnabled(False)
         self.export_btn.setText('Generating…')

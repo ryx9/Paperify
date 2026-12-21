@@ -903,6 +903,16 @@ class WorkflowTests(unittest.TestCase):
                         self.assertTrue(dlg.open_btn.isVisible())
                         self.assertTrue(dlg.copy_path_btn.isVisible())
                         self.assertTrue(dlg.save_as_btn.isVisible())
+                        # Clicking Save PDF emits clicked(bool); must not pass bool as target_path
+                        dlg.export_dir = Path(self.tmp.name) / 'btn_exports'
+                        dlg.export_dir.mkdir(exist_ok=True)
+                        dlg.name_input.setText('clicked_export.pdf')
+                        dlg.export_btn.click()
+                        QTest.qWait(10)
+                        clicked_pdf = dlg.export_dir / 'clicked_export.pdf'
+                        self.assertTrue(clicked_pdf.is_file())
+                        self.assertTrue(clicked_pdf.read_bytes().startswith(b'%PDF'))
+                        self.assertIn('Saved successfully', dlg.status_label.text())
                         mock_dialog.assert_not_called()
                     finally:
                         dlg.close()

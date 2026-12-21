@@ -10,11 +10,11 @@ Download the package for your system from [GitHub Releases](../../releases) (che
 
 - **Debian / Ubuntu (`.deb`)**:
   ```sh
-  sudo apt install ./paperify_1.3.0_amd64.deb
+  sudo apt install ./paperify_1.3.1_amd64.deb
   ```
 - **Fedora / RHEL / openSUSE (`.rpm`)**:
   ```sh
-  sudo dnf install ./paperify-1.3.0-1.x86_64.rpm
+  sudo dnf install ./paperify-1.3.1-1.x86_64.rpm
   ```
 - **Portable AppImage** (`Paperify-linux-x86_64.AppImage`):
   ```sh
@@ -55,7 +55,7 @@ Or install into a Python environment with `pip install .` (or `uv tool install .
 
 ## Downloads and releases
 
-Every push to `main` builds and verifies Windows (`Paperify-windows-x86_64-setup.exe`, `Paperify.exe`), Linux (`Paperify-linux-x86_64.AppImage`, `.deb`, `.rpm`, and `.tar.gz`), and Android (`Paperify-android-arm64-v8a.apk`, `Paperify-android-armeabi-v7a.apk`, `Paperify-android-x86_64.apk`, and `Paperify-android-x86.apk`) packages in GitHub Actions. To publish a release, create and push a version tag such as `v1.3.0`; the workflow attaches all platform packages and `SHA256SUMS.txt` to the matching GitHub Release with generated notes.
+Every push to `main` builds and verifies Windows (`Paperify-windows-x86_64-setup.exe`, `Paperify.exe`), Linux (`Paperify-linux-x86_64.AppImage`, `.deb`, `.rpm`, and `.tar.gz`), and Android (`Paperify-android-arm64-v8a.apk`, `Paperify-android-armeabi-v7a.apk`, `Paperify-android-x86_64.apk`, and `Paperify-android-x86.apk`) packages in GitHub Actions. To publish a release, create and push a version tag such as `v1.3.1`; the workflow attaches all platform packages and `SHA256SUMS.txt` to the matching GitHub Release with generated notes.
 
 ## Saving and reopening papers
 
