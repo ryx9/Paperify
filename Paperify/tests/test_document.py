@@ -328,3 +328,144 @@ class DocumentTests(unittest.TestCase):
         self.assertNotIn('<img src="image', without_answers.toHtml())
         self.assertIn('The library was quiet and bright.', without_answers.toPlainText())
 
+    def test_nested_sections_multi_subject_marks_anchors_rtl_and_page_break(self):
+        from paperify.document import (
+            body_edit_matches_outline,
+            iter_sections,
+            section_anchor_id,
+            section_at,
+            section_total_marks,
+        )
+
+        exam = {
+            'school': 'Model Public School',
+            'test': 'Combined Term Exam',
+            'subject': 'English & Urdu',
+            'class': 'Grade 8',
+            'sections': [
+                {
+                    'name': 'Subject I: English',
+                    'is_subject': True,
+                    'desc': 'Read all passages carefully.',
+                    'attempt_count': 2,
+                    'marks_per_q': 2,
+                    'questions': [
+                        {'type': 'Short/Long Question', 'text': 'Define a metaphor.'},
+                        {'type': 'Short/Long Question', 'text': 'Use resilient in a sentence.'},
+                    ],
+                    'sections': [
+                        {
+                            'name': 'Section A — Reading & Grammar',
+                            'desc': 'Attempt all parts.',
+                            'attempt_count': 0,
+                            'marks_per_q': 0,
+                            'questions': [],
+                            'sections': [
+                                {
+                                    'name': 'Part I — Vocabulary',
+                                    'desc': 'Choose the best option.',
+                                    'attempt_count': 2,
+                                    'marks_per_q': 1,
+                                    'questions': [
+                                        {'type': 'MCQ', 'text': 'Antonym of abundant:', 'options': ['Scarce', 'Rich']},
+                                        {'type': 'MCQ', 'text': 'Synonym of rapid:', 'options': ['Slow', 'Swift']},
+                                    ],
+                                },
+                                {
+                                    'name': 'Part II — Composition',
+                                    'desc': 'Write clearly.',
+                                    'attempt_count': 1,
+                                    'marks_per_q': 5,
+                                    'questions': [
+                                        {'type': 'Short/Long Question', 'text': 'Paragraph on libraries.'},
+                                    ],
+                                },
+                            ],
+                        },
+                        {
+                            'name': 'Section B — Literature',
+                            'desc': 'Answer briefly.',
+                            'attempt_count': 2,
+                            'marks_per_q': 2,
+                            'questions': [
+                                {'type': 'Short/Long Question', 'text': 'Who narrates the poem?'},
+                            ],
+                        },
+                    ],
+                },
+                {
+                    'name': 'مضمون دوم: اردو',
+                    'is_subject': True,
+                    'page_break': True,
+                    'desc': 'تمام حصے خوشخط حل کریں۔',
+                    'attempt_count': 0,
+                    'marks_per_q': 0,
+                    'questions': [],
+                    'sections': [
+                        {
+                            'name': 'حصہ اول — مختصر سوالات',
+                            'desc': 'کوئی سے دو سوالات کے جوابات لکھیں۔',
+                            'attempt_count': 2,
+                            'marks_per_q': 5,
+                            'questions': [
+                                {'type': 'Short/Long Question', 'text': 'حمد کس نظم کو کہتے ہیں؟'},
+                            ],
+                        },
+                    ],
+                },
+            ],
+        }
+
+        # Recursive helper checks
+        paths = [path for path, _ in iter_sections(exam['sections'])]
+        self.assertEqual(paths, [(0,), (0, 0), (0, 0, 0), (0, 0, 1), (0, 1), (1,), (1, 0)])
+        self.assertEqual(section_at(exam, (0, 0, 0))['name'], 'Part I — Vocabulary')
+        self.assertEqual(section_total_marks(exam['sections'][0]), 15)
+        self.assertEqual(section_total_marks(exam['sections'][0]['sections'][0]), 7)
+        self.assertEqual(section_total_marks(exam['sections'][1]), 10)
+        self.assertEqual(section_anchor_id((0,), 1), '0-1')
+        self.assertEqual(section_anchor_id((0, 0, 0), 2), '0.0.0-2')
+
+        doc = make_document(exam)
+        doc.setTextWidth(680)
+        plain = doc.toPlainText()
+        html = doc.toHtml()
+
+        for expected in (
+            'Subject I: English', '15 marks',
+            'Section A — Reading & Grammar', '7 marks',
+            'Part I — Vocabulary', '2 × 1 = 2 marks',
+            'Part II — Composition', '1 × 5 = 5 marks',
+            'Section B — Literature', '2 × 2 = 4 marks',
+            'مضمون دوم: اردو', '10 marks',
+            'حصہ اول — مختصر سوالات', '2 × 5 = 10 marks',
+        ):
+            self.assertIn(expected, plain)
+
+        # Nested question anchors and outline validation
+        for anchor in ('question-0-1', 'question-0.0.0-1', 'question-0.0.0-2', 'question-0.0.1-1', 'question-0.1-1', 'question-1.0-1'):
+            self.assertIn(anchor, html)
+        self.assertTrue(body_edit_matches_outline(exam, html))
+        self.assertFalse(body_edit_matches_outline(exam, html.replace('question-0.0.0-2', 'removed-anchor')))
+
+        # RTL Urdu subsection mirrors marks to the left of the Urdu instruction
+        layout = doc.documentLayout()
+        urdu_desc = layout.blockBoundingRect(doc.find('کوئی سے دو سوالات کے جوابات لکھیں۔').block())
+        urdu_marks = layout.blockBoundingRect(doc.find('2 × 5 = 10 marks').block())
+        self.assertLess(abs(urdu_desc.top() - urdu_marks.top()), 8)
+        self.assertLess(urdu_marks.left(), urdu_desc.left())
+
+        # page_break=True places Urdu subject on a new page in exported PDF
+        if shutil.which('pdftotext'):
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / 'multi_subject.pdf'
+                export_pdf(exam, path)
+                pdf_text = subprocess.check_output(['pdftotext', '-layout', str(path), '-'], text=True)
+            pages = [page for page in pdf_text.split('\f') if page.strip()]
+            self.assertGreaterEqual(len(pages), 2)
+            self.assertIn('Subject I: English', pages[0])
+            self.assertNotIn('2 × 5 = 10 marks', pages[0])
+            self.assertIn('2 × 5 = 10 marks', pages[-1])
+            self.assertIn('اردو', pages[-1])
+
+

@@ -100,8 +100,35 @@ exam = {
     'code': 'QA-ALL-01', 'session': '2026–27', 'paper_date': '15 March 2027',
     'syllabus': 'Full feature audit', 'class': 'Grade 3', 'subject': 'English / اردو / Maths',
     'time': '60 minutes', 'marks': '40',
-    'sections': [{'name': 'Section A — Core questions', 'desc': 'Answer all questions. تمام سوالات حل کریں۔',
-                  'marks_per_q': 2, 'attempt_count': 10, 'questions': questions}],
+    'sections': [
+        {
+            'name': 'Section A — Core questions',
+            'desc': 'Answer all questions. تمام سوالات حل کریں۔',
+            'marks_per_q': 2,
+            'attempt_count': 10,
+            'questions': questions,
+        },
+        {
+            'name': 'Subject II: Science (Nested Audit)',
+            'is_subject': True,
+            'page_break': True,
+            'desc': 'Attempt all subsections.',
+            'marks_per_q': 0,
+            'attempt_count': 0,
+            'questions': [],
+            'sections': [
+                {
+                    'name': 'Subsection 1 — Short Answers',
+                    'desc': 'Answer briefly.',
+                    'marks_per_q': 2,
+                    'attempt_count': 2,
+                    'questions': [
+                        {'type': 'Short/Long Question', 'text': 'AUDIT NESTED · State one property of light.', 'answer_style': 'Lines', 'answer_lines': 2},
+                    ],
+                },
+            ],
+        },
+    ],
 }
 
 
@@ -114,7 +141,7 @@ def require_content(document, expected):
 
 with_answers = make_document(exam, True)
 without_answers = make_document(exam, False)
-required = ['AUDIT MCQ', 'AUDIT URDU', 'AUDIT ACTIVITY', 'AUDIT EQUATION', 'AUDIT COUNTING', 'AUDIT RICH', 'AUDIT WORDS LINES', 'AUDIT WORDS COLS', 'AUDIT COMPREHENSION']
+required = ['AUDIT MCQ', 'AUDIT URDU', 'AUDIT ACTIVITY', 'AUDIT EQUATION', 'AUDIT COUNTING', 'AUDIT RICH', 'AUDIT WORDS LINES', 'AUDIT WORDS COLS', 'AUDIT COMPREHENSION', 'Subject II: Science (Nested Audit)', 'AUDIT NESTED']
 require_content(with_answers, required)
 require_content(without_answers, required)
 if 'height="76"' not in with_answers.toHtml() or 'height="76"' in without_answers.toHtml():

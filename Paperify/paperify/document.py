@@ -229,16 +229,56 @@ def body_key(answers):
     return 'with_answers' if answers else 'questions_only'
 
 
+def iter_sections(sections, prefix=()):
+    """Yield (path_tuple, section_dict) depth-first across arbitrarily nested sections."""
+    for index, section in enumerate(sections or ()):
+        if not isinstance(section, dict):
+            continue
+        path = prefix + (index,)
+        yield path, section
+        yield from iter_sections(section.get('sections'), path)
+
+
+def section_at(exam_or_sections, path):
+    """Return the section dict at tuple path (e.g. (0,) or (0, 2, 1))."""
+    if isinstance(path, int):
+        path = (path,)
+    sections = exam_or_sections.get('sections', []) if isinstance(exam_or_sections, dict) else exam_or_sections
+    current = None
+    for index in path:
+        current = sections[index]
+        sections = current.get('sections', [])
+    return current
+
+
+def section_anchor_id(path, question_index):
+    """Return stable question anchor id: '0-1' for top-level, '0.1-1' for nested."""
+    if isinstance(path, int):
+        path = (path,)
+    return f"{'.'.join(str(i) for i in path)}-{question_index}"
+
+
+def section_total_marks(section):
+    """Return own marks (attempt × marks_per_q) plus recursively summed child marks."""
+    marks_per_q = int(section.get('marks_per_q') or 0)
+    attempt_count = int(section.get('attempt_count') or 0)
+    own = attempt_count * marks_per_q if marks_per_q > 0 and attempt_count > 0 else 0
+    children_total = sum(
+        section_total_marks(child)
+        for child in (section.get('sections') or [])
+        if isinstance(child, dict)
+    )
+    return own + children_total
+
+
 def body_edit_matches_outline(exam, markup):
     """Guard against stale rich-body snapshots hiding generated questions."""
     if not isinstance(markup, str):
         return False
-    questions = [q for section in exam.get('sections', []) for q in section.get('questions', [])]
-    if not questions:
-        return True
-    for section_index, section in enumerate(exam.get('sections', [])):
-        for question_index, question in enumerate(section.get('questions', []), 1):
-            if f'question-{section_index}-{question_index}' not in markup:
+    for path, section in iter_sections(exam.get('sections', [])):
+        for question_index, _question in enumerate(section.get('questions', []), 1):
+            anchor = f'question-{section_anchor_id(path, question_index)}'
+            if not re.search(rf'{re.escape(anchor)}(?=["\'\s>])', markup):
                 return False
     # The paper editor intentionally permits teachers to rewrite question
     # wording directly. Anchors, not text equality, establish that the saved
@@ -494,38 +534,105 @@ def make_document(exam, answers=True, content_width=680, portable=False):
     for width, label, value in ((48, 'Name', '________________________________'), (27, 'Roll no.', '____________'), (25, 'Date', '____________')):
         parts.append(f'<td width="{width}%"><p style="font-size:8pt; margin:2px 0"><b>{label}:</b> {value}</p></td>')
     parts.append('</tr></table></td></tr></table><p style="margin:4px 0 2px"></p>')
-    for section_index, section in enumerate(exam.get('sections', [])):
-        title = section.get('name', '')
-        desc = str(section.get('desc') or '').strip()
-        marks_text = ''
-        if section.get('marks_per_q') and section.get('attempt_count'):
-            total = section['attempt_count'] * section['marks_per_q']
-            marks_text = f"{section['attempt_count']} × {section['marks_per_q']} = {total} marks"
+    rendered_sections = [0]
 
-        if desc:
-            parts.append(
-                f'<p dir="{direction(title)}" style="font-size:13.5pt; color:#123d6d; font-weight:bold; margin-top:14px; margin-bottom:2px">{esc(title)}</p>'
+    def append_section(section, path):
+        if not isinstance(section, dict):
+            return
+        depth = len(path) - 1
+        is_first = rendered_sections[0] == 0
+        rendered_sections[0] += 1
+
+        title = str(section.get('name') or '')
+        title_dir = direction(title)
+        desc = str(section.get('desc') or '').strip()
+        children = [child for child in (section.get('sections') or []) if isinstance(child, dict)]
+        is_subject_banner = depth == 0 and (bool(section.get('is_subject')) or bool(children))
+        page_break = 'page-break-before:always; ' if section.get('page_break') and not is_first else ''
+
+        marks_text = ''
+        marks_per_q = int(section.get('marks_per_q') or 0)
+        attempt_count = int(section.get('attempt_count') or 0)
+        own_total = attempt_count * marks_per_q if marks_per_q > 0 and attempt_count > 0 else 0
+        child_total = sum(section_total_marks(child) for child in children)
+        if child_total > 0:
+            marks_text = f'{own_total + child_total} marks'
+        elif own_total > 0:
+            marks_text = f'{attempt_count} × {marks_per_q} = {own_total} marks'
+
+        sec_anchor = f"section-{'.'.join(str(i) for i in path)}"
+        title_markup = f'<a name="{sec_anchor}"><b>{esc(title)}</b></a>' if title else f'<a name="{sec_anchor}"><b>&nbsp;</b></a>'
+
+        if is_subject_banner:
+            accent = 'border-right:4px solid #123d6d' if title_dir == 'rtl' else 'border-left:4px solid #123d6d'
+            title_cell = (
+                f'<td width="72%" valign="middle" style="border-top:2px solid #123d6d; border-bottom:1px solid #8ba0b1; {accent}; padding:6px 8px">'
+                f'<p dir="{title_dir}" style="font-size:14pt; color:#123d6d; font-weight:bold; margin:0">{title_markup}</p>'
+                + (f'<p dir="{direction(desc)}" style="color:#273c4d; font-size:9.5pt; margin:2px 0 0 0">{esc(desc)}</p>' if desc else '')
+                + '</td>'
             )
-            parts.append(
-                '<table width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse; margin-top:1px; margin-bottom:6px"><tr>'
-                f'<td width="68%" valign="top" style="border-bottom:1px solid #c5d2dc; padding-bottom:4px"><p dir="{direction(desc)}" style="color:#273c4d; font-size:10.5pt; margin:0">{esc(desc)}</p></td>'
-                f'<td width="32%" valign="top" align="right" style="border-bottom:1px solid #c5d2dc; padding-bottom:4px"><p style="color:#123d6d; font-size:10.5pt; font-weight:bold; margin:0">{esc(marks_text) if marks_text else "&nbsp;"}</p></td>'
-                '</tr></table>'
+            marks_align = 'left' if title_dir == 'rtl' else 'right'
+            marks_cell = (
+                f'<td width="28%" valign="middle" align="{marks_align}" style="border-top:2px solid #123d6d; border-bottom:1px solid #8ba0b1; padding:6px 8px">'
+                f'<p style="color:#123d6d; font-size:10.5pt; font-weight:bold; margin:0">{esc(marks_text) if marks_text else "&nbsp;"}</p></td>'
             )
-        elif marks_text:
+            row_cells = f'{marks_cell}{title_cell}' if title_dir == 'rtl' else f'{title_cell}{marks_cell}'
             parts.append(
-                '<table width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse; margin-top:14px; margin-bottom:6px"><tr>'
-                f'<td width="68%" valign="bottom" style="border-bottom:1px solid #c5d2dc; padding-bottom:4px"><p dir="{direction(title)}" style="font-size:13.5pt; color:#123d6d; font-weight:bold; margin:0">{esc(title)}</p></td>'
-                f'<td width="32%" valign="bottom" align="right" style="border-bottom:1px solid #c5d2dc; padding-bottom:4px"><p style="color:#123d6d; font-size:10.5pt; font-weight:bold; margin:0">{esc(marks_text)}</p></td>'
-                '</tr></table>'
+                f'<table width="100%" cellspacing="0" cellpadding="0" bgcolor="#eef3f8" '
+                f'style="{page_break}border-collapse:collapse; margin-top:14px; margin-bottom:6px"><tr>{row_cells}</tr></table>'
             )
         else:
-            parts.append(
-                f'<p dir="{direction(title)}" style="font-size:13.5pt; color:#123d6d; font-weight:bold; margin-top:14px; margin-bottom:4px">{esc(title)}</p>'
-            )
+            if depth == 0:
+                title_size, title_color, top_margin, rule_color, meta_size = '13.5pt', '#123d6d', 14, '#c5d2dc', '10.5pt'
+            elif depth == 1:
+                title_size, title_color, top_margin, rule_color, meta_size = '12pt', '#1b4d80', 10, '#cbd6e0', '10pt'
+            else:
+                title_size, title_color, top_margin, rule_color, meta_size = '11pt', '#273c4d', 8, '#dce5ec', '9.5pt'
+
+            marks_align = 'left' if title_dir == 'rtl' else 'right'
+            accent_pad = ''
+            if depth >= 2:
+                accent_pad = 'border-right:2px solid #9ab0c1; padding-right:6px; ' if title_dir == 'rtl' else 'border-left:2px solid #9ab0c1; padding-left:6px; '
+
+            if desc:
+                if depth >= 2:
+                    main_cell = (
+                        f'<td width="68%" valign="top" style="{accent_pad}border-bottom:1px solid {rule_color}; padding-bottom:4px">'
+                        f'<p dir="{title_dir}" style="font-size:{title_size}; color:{title_color}; font-weight:bold; margin:0">{title_markup}</p>'
+                        f'<p dir="{direction(desc)}" style="color:#273c4d; font-size:{meta_size}; margin:2px 0 0 0">{esc(desc)}</p></td>'
+                    )
+                    marks_cell = (
+                        f'<td width="32%" valign="bottom" align="{marks_align}" style="border-bottom:1px solid {rule_color}; padding-bottom:4px">'
+                        f'<p style="color:{title_color}; font-size:{meta_size}; font-weight:bold; margin:0">{esc(marks_text) if marks_text else "&nbsp;"}</p></td>'
+                    )
+                    row_cells = f'{marks_cell}{main_cell}' if title_dir == 'rtl' else f'{main_cell}{marks_cell}'
+                    parts.append(
+                        f'<table width="100%" cellspacing="0" cellpadding="0" style="{page_break}border-collapse:collapse; margin-top:{top_margin}px; margin-bottom:6px"><tr>{row_cells}</tr></table>'
+                    )
+                else:
+                    parts.append(
+                        f'<p dir="{title_dir}" style="{page_break}font-size:{title_size}; color:{title_color}; font-weight:bold; margin-top:{top_margin}px; margin-bottom:2px">{title_markup}</p>'
+                    )
+                    desc_cell = f'<td width="68%" valign="top" style="border-bottom:1px solid {rule_color}; padding-bottom:4px"><p dir="{direction(desc)}" style="color:#273c4d; font-size:{meta_size}; margin:0">{esc(desc)}</p></td>'
+                    marks_cell = f'<td width="32%" valign="top" align="{marks_align}" style="border-bottom:1px solid {rule_color}; padding-bottom:4px"><p style="color:{title_color}; font-size:{meta_size}; font-weight:bold; margin:0">{esc(marks_text) if marks_text else "&nbsp;"}</p></td>'
+                    row_cells = f'{marks_cell}{desc_cell}' if title_dir == 'rtl' else f'{desc_cell}{marks_cell}'
+                    parts.append(
+                        f'<table width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse; margin-top:1px; margin-bottom:6px"><tr>{row_cells}</tr></table>'
+                    )
+            elif marks_text:
+                title_cell = f'<td width="68%" valign="bottom" style="{accent_pad}border-bottom:1px solid {rule_color}; padding-bottom:4px"><p dir="{title_dir}" style="font-size:{title_size}; color:{title_color}; font-weight:bold; margin:0">{title_markup}</p></td>'
+                marks_cell = f'<td width="32%" valign="bottom" align="{marks_align}" style="border-bottom:1px solid {rule_color}; padding-bottom:4px"><p style="color:{title_color}; font-size:{meta_size}; font-weight:bold; margin:0">{esc(marks_text)}</p></td>'
+                row_cells = f'{marks_cell}{title_cell}' if title_dir == 'rtl' else f'{title_cell}{marks_cell}'
+                parts.append(
+                    f'<table width="100%" cellspacing="0" cellpadding="0" style="{page_break}border-collapse:collapse; margin-top:{top_margin}px; margin-bottom:6px"><tr>{row_cells}</tr></table>'
+                )
+            else:
+                parts.append(
+                    f'<p dir="{title_dir}" style="{page_break}font-size:{title_size}; color:{title_color}; font-weight:bold; margin-top:{top_margin}px; margin-bottom:4px">{title_markup}</p>'
+                )
 
         for index, q in enumerate(section.get('questions', []), 1):
-            question_id = f'{section_index}-{index}'
+            question_id = section_anchor_id(path, index)
             typ = q.get('type', '')
             fallback = 'Read the passage and answer the questions below:' if typ == 'Comprehension passage' else ''
             parts.append(question_markup(q, index, question_id, fallback_text=fallback))
@@ -577,6 +684,12 @@ def make_document(exam, answers=True, content_width=680, portable=False):
                 parts.append(f'<p><img src="{name}" alt="Clock: {esc(clock)}" width="150" height="150"></p>')
             if answers:
                 parts.extend(answer_blocks_html(q.get('answer_style', 'None'), q.get('answer_lines', 3), resources))
+
+        for sub_index, child in enumerate(children):
+            append_section(child, path + (sub_index,))
+
+    for section_index, section in enumerate(exam.get('sections', [])):
+        append_section(section, (section_index,))
     parts.append('</body></html>')
     markup = ''.join(parts)
     if portable:
@@ -596,23 +709,36 @@ def keep_questions_together(doc, page_height):
     Very long questions can still span pages. The conservative threshold avoids
     forcing most of a page of blank space before a long answer.
     """
+    def block_anchor_prefix(blk, prefix):
+        it = blk.begin()
+        while not it.atEnd():
+            frag = it.fragment()
+            if frag.isValid() and any(name.startswith(prefix) for name in frag.charFormat().anchorNames()):
+                return True
+            it += 1
+        return False
+
     for _ in range(500):
         layout = doc.documentLayout(); layout.documentSize()
         starts = []
         block = doc.begin()
         while block.isValid():
-            iterator = block.begin()
-            while not iterator.atEnd():
-                fragment = iterator.fragment()
-                if fragment.isValid() and any(name.startswith('question-') for name in fragment.charFormat().anchorNames()):
-                    starts.append((block, layout.blockBoundingRect(block).top()))
-                    break
-                iterator += 1
+            if block_anchor_prefix(block, 'question-'):
+                starts.append((block, layout.blockBoundingRect(block).top()))
             block = block.next()
         changed = False
         for i in range(len(starts)):
             block, y = starts[i]
-            last = starts[i + 1][0].previous() if i + 1 < len(starts) else doc.lastBlock()
+            limit = starts[i + 1][0] if i + 1 < len(starts) else None
+            last = block
+            nxt = block.next()
+            while nxt.isValid() and nxt != limit:
+                if block_anchor_prefix(nxt, 'section-'):
+                    break
+                if nxt.blockFormat().pageBreakPolicy() & QTextFormat.PageBreakFlag.PageBreak_AlwaysBefore:
+                    break
+                last = nxt
+                nxt = nxt.next()
             end = layout.blockBoundingRect(last).bottom()
             page = int(y // page_height)
             if y % page_height > page_height * .62 and end > (page + 1) * page_height + 5:

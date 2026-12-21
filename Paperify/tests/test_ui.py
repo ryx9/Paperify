@@ -476,4 +476,127 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(w.comp_q_options.toPlainText().splitlines(), ['Quiet', 'Noisy', 'Closed'])
         w.clear_editor()
 
+    def test_nested_sections_subsections_reparenting_dnd_and_persistence(self):
+        w = self.window
+        # Build Subject -> Section -> Subsection hierarchy
+        w.exam['sections'] = [
+            {
+                'name': 'Subject I: Science',
+                'is_subject': True,
+                'desc': 'Attempt all sections.',
+                'marks_per_q': 0,
+                'attempt_count': 0,
+                'questions': [],
+                'sections': [
+                    {
+                        'name': 'Section A — Physics',
+                        'desc': '',
+                        'marks_per_q': 2,
+                        'attempt_count': 1,
+                        'questions': [],
+                        'sections': [],
+                    }
+                ],
+            },
+            {
+                'name': 'Subject II: Mathematics',
+                'is_subject': True,
+                'page_break': True,
+                'desc': '',
+                'marks_per_q': 0,
+                'attempt_count': 0,
+                'questions': [],
+                'sections': [],
+            },
+        ]
+        w.rebuild()
+        self.assertEqual(w.outline_summary.text(), '3 sections  ·  0 questions')
+
+        # Add a 3rd-level subsection under Section A — Physics via add_subsection()
+        physics_item = w.tree.topLevelItem(0).child(0)
+        w.tree.setCurrentItem(physics_item)
+
+        def fake_exec(dialog):
+            dialog.name.setText('Part 1 — Motion')
+            dialog.desc.setText('Define clearly.')
+            dialog.marks.setValue(3)
+            dialog.count.setValue(1)
+            return main.QDialog.DialogCode.Accepted
+
+        with patch.object(main.SectionDialog, 'exec', fake_exec):
+            w.add_subsection()
+
+        self.assertEqual(len(w.exam['sections'][0]['sections'][0]['sections']), 1)
+        part1 = w.exam['sections'][0]['sections'][0]['sections'][0]
+        self.assertEqual(part1['name'], 'Part 1 — Motion')
+        self.assertEqual(w.outline_summary.text(), '4 sections  ·  0 questions')
+
+        # Save a question with an image into the 3rd-level subsection
+        image = QImage(80, 80, QImage.Format.Format_RGB32)
+        image.fill(QColor('green'))
+        buf = QBuffer()
+        buf.open(QIODevice.OpenModeFlag.WriteOnly)
+        image.save(buf, 'PNG')
+        w.text.setPlainText('State Newton’s first law of motion.')
+        w.image = base64.b64encode(bytes(buf.data())).decode()
+        self.assertTrue(w.save_question())
+        self.assertEqual(len(part1['questions']), 1)
+        self.assertEqual(w.outline_summary.text(), '4 sections  ·  1 questions')
+
+        # Image layout drag on a nested question updates and persists its coordinates
+        w.tabs.setCurrentIndex(2)
+        w.show()
+        app.processEvents()
+        self.assertIn('Subject I: Science', w.preview.toPlainText())
+        self.assertIn('Part 1 — Motion', w.preview.toPlainText())
+        self.assertIn('Newton’s first law', w.preview.toPlainText())
+        rect = w.image_layout.image_rect()
+        start = rect.center().toPoint()
+        QTest.mousePress(w.image_layout, Qt.MouseButton.LeftButton, pos=start)
+        QTest.mouseMove(w.image_layout, start + QPoint(40, 0))
+        QTest.mouseRelease(w.image_layout, Qt.MouseButton.LeftButton, pos=start + QPoint(40, 0))
+        self.assertGreater(part1['questions'][0]['image_x'], 0)
+
+        # Reparent 'Part 1 — Motion' from Physics into Subject II: Mathematics via edit_section()
+        part1_item = w.tree.topLevelItem(0).child(0).child(0)
+        w.tree.setCurrentItem(part1_item)
+
+        def reparent_exec(dialog):
+            # Pick Subject II: Mathematics as the new parent
+            for idx in range(dialog.parent_combo.count()):
+                if 'Subject II: Mathematics' in dialog.parent_combo.itemText(idx):
+                    dialog.parent_combo.setCurrentIndex(idx)
+                    break
+            return main.QDialog.DialogCode.Accepted
+
+        with patch.object(main.SectionDialog, 'exec', reparent_exec):
+            w.edit_section()
+
+        self.assertEqual(len(w.exam['sections'][0]['sections'][0]['sections']), 0)
+        self.assertEqual(len(w.exam['sections'][1]['sections']), 1)
+        self.assertEqual(w.exam['sections'][1]['sections'][0]['name'], 'Part 1 — Motion')
+        self.assertEqual(len(w.exam['sections'][1]['sections'][0]['questions']), 1)
+
+        # Simulate drag-and-drop nesting via tree_moved(): move Section A — Physics under Subject II
+        sec_a_item = w.tree.topLevelItem(0).takeChild(0)
+        w.tree.topLevelItem(1).addChild(sec_a_item)
+        w.tree_moved()
+        self.assertEqual(len(w.exam['sections'][0].get('sections', [])), 0)
+        self.assertEqual([s['name'] for s in w.exam['sections'][1]['sections']], ['Part 1 — Motion', 'Section A — Physics'])
+
+        # Persist to SQLite and verify clean round-trip on fresh App launch
+        w.persist()
+        saved_id = w.exam_id
+        w.close()
+        self.library = Library(Path(self.tmp.name) / 'library.sqlite3')
+        self.library_factory.return_value = self.library
+        self.window = main.App()
+        self.assertEqual(self.window.exam_id, saved_id)
+        math_sec = self.window.exam['sections'][1]
+        self.assertTrue(math_sec['is_subject'])
+        self.assertTrue(math_sec['page_break'])
+        self.assertEqual(math_sec['sections'][0]['name'], 'Part 1 — Motion')
+        self.assertEqual(math_sec['sections'][0]['questions'][0]['text'], 'State Newton’s first law of motion.')
+
+
 

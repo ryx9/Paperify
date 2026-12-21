@@ -13,30 +13,85 @@ from PySide6.QtWidgets import (QApplication, QWidget, QMainWindow, QVBoxLayout, 
     QAbstractItemView, QSplitter, QListWidget, QCheckBox, QInputDialog,
     QStackedWidget, QButtonGroup, QGridLayout, QFrame, QScrollArea, QSizePolicy, QMenu)
 from .storage import Library, import_csv
-from .document import body_edit_matches_outline, export_pdf, make_document, register_urdu_font
+from .document import (
+    body_edit_matches_outline,
+    body_key,
+    export_pdf,
+    iter_sections,
+    make_document,
+    register_urdu_font,
+    running_document,
+    section_at,
+    section_total_marks,
+)
 from .paper_editor import PaperEditor
-from .document import body_key, running_document
 from .layout_editor import ImageLayout
 from .activity_layout import ActivityGridCanvas
 from .equations import EquationDialog, image_to_base64
 
 TYPES = ['Short/Long Question', 'Multiple choice', 'Fill in the blanks', 'True / False', 'Match Columns', 'Words / Sentences', 'Comprehension passage', 'Picture prompt', 'Picture choice', 'Clock', 'Multi-column activity', 'Tracing / handwriting', 'Draw / colour', 'Ordering / sorting', 'Circle / tick', 'Counting', 'Sentence completion']
 STYLES = ['None', 'Lines', 'Four-line English', 'Blank space', 'Box']
+ITEM_DATA_ROLE = Qt.ItemDataRole.UserRole
+ITEM_KIND_ROLE = Qt.ItemDataRole.UserRole + 1
+ITEM_PATH_ROLE = Qt.ItemDataRole.UserRole + 2
+
+def _as_path(value):
+    if value is None:
+        return None
+    if isinstance(value, int):
+        return (value,)
+    return tuple(int(i) for i in value)
 
 def blank_exam():
     return {'school':'', 'test':'Untitled test', 'code':'', 'session':'', 'paper_date':'', 'syllabus':'', 'class':'', 'subject':'', 'time':'', 'marks':'', 'sections':[]}
 
 class SectionDialog(QDialog):
-    def __init__(self, parent, section=None):
-        super().__init__(parent); self.setWindowTitle('Section details')
+    def __init__(self, parent, section=None, parent_choices=None, default_parent=None):
+        super().__init__(parent); self.setWindowTitle('Section details'); self.setMinimumWidth(420)
         section = section or {}; layout = QVBoxLayout(self); form = QFormLayout(); layout.addLayout(form)
-        self.name = QLineEdit(section.get('name','')); self.desc = QLineEdit(section.get('desc',''))
+        urdu_font = getattr(parent, 'urdu_ui_font', self.font())
+        self.name = QLineEdit(section.get('name','')); self.name.setFont(urdu_font); self.name.setLayoutDirection(Qt.LayoutDirection.LayoutDirectionAuto)
+        self.name.setPlaceholderText('e.g. English, Mathematics, Section A, Part I')
+        self.parent_combo = QComboBox()
+        for label, path in (parent_choices or [('(Top level)', None)]):
+            self.parent_combo.addItem(label, _as_path(path))
+        target_parent = _as_path(default_parent)
+        for idx in range(self.parent_combo.count()):
+            if _as_path(self.parent_combo.itemData(idx)) == target_parent:
+                self.parent_combo.setCurrentIndex(idx)
+                break
+        self.desc = QLineEdit(section.get('desc','')); self.desc.setFont(urdu_font); self.desc.setLayoutDirection(Qt.LayoutDirection.LayoutDirectionAuto)
+        self.desc.setPlaceholderText('Optional instructions for this subject or section')
         self.marks = QSpinBox(); self.marks.setRange(0,1000); self.marks.setValue(int(section.get('marks_per_q',1)))
         self.count = QSpinBox(); self.count.setRange(0,1000); self.count.setValue(int(section.get('attempt_count',1)))
-        for label, widget in [('Title',self.name),('Instructions',self.desc),('Marks per question',self.marks),('Questions to attempt',self.count)]: form.addRow(label,widget)
+        self.is_subject = QCheckBox('Subject / major part banner (for multi-subject papers)')
+        self.is_subject.setChecked(bool(section.get('is_subject', False)))
+        self.page_break = QCheckBox('Start this subject/section on a new page')
+        self.page_break.setChecked(bool(section.get('page_break', False)))
+        for label, widget in [
+            ('Title', self.name),
+            ('Parent section', self.parent_combo),
+            ('Instructions', self.desc),
+            ('Marks per question', self.marks),
+            ('Questions to attempt', self.count),
+        ]:
+            form.addRow(label, widget)
+        form.addRow('', self.is_subject)
+        form.addRow('', self.page_break)
+        tip = QLabel('Tip: Set marks to 0 on a parent/subject section to automatically sum marks from its subsections.')
+        tip.setWordWrap(True); tip.setObjectName('subtle'); layout.addWidget(tip)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel); buttons.accepted.connect(self.accept); buttons.rejected.connect(self.reject); layout.addWidget(buttons)
     def result_data(self):
-        return {'name':self.name.text().strip() or 'Section', 'desc':self.desc.text(), 'marks_per_q':self.marks.value(), 'attempt_count':self.count.value()}
+        return {
+            'name': self.name.text().strip() or 'Section',
+            'desc': self.desc.text(),
+            'marks_per_q': self.marks.value(),
+            'attempt_count': self.count.value(),
+            'is_subject': self.is_subject.isChecked(),
+            'page_break': self.page_break.isChecked(),
+        }
+    def parent_path(self):
+        return _as_path(self.parent_combo.currentData())
 
 class SchoolBrandingDialog(QDialog):
     def __init__(self, parent, branding):
@@ -133,8 +188,10 @@ class App(QMainWindow):
         self.outline_hint = QLabel(); self.outline_hint.setWordWrap(True); self.outline_hint.setObjectName('subtle'); side.addWidget(self.outline_hint)
         actions = QHBoxLayout(); side.addLayout(actions)
         add = QPushButton('+ Section'); add.clicked.connect(self.add_section); actions.addWidget(add)
-        self.edit_outline = QPushButton('Edit'); self.edit_outline.clicked.connect(self.edit_selected); actions.addWidget(self.edit_outline)
-        self.delete_outline = QPushButton('Delete'); self.delete_outline.clicked.connect(self.delete_item); actions.addWidget(self.delete_outline)
+        self.add_subsection_btn = QPushButton('+ Subsection'); self.add_subsection_btn.clicked.connect(self.add_subsection); actions.addWidget(self.add_subsection_btn)
+        actions2 = QHBoxLayout(); side.addLayout(actions2)
+        self.edit_outline = QPushButton('Edit'); self.edit_outline.clicked.connect(self.edit_selected); actions2.addWidget(self.edit_outline)
+        self.delete_outline = QPushButton('Delete'); self.delete_outline.clicked.connect(self.delete_item); actions2.addWidget(self.delete_outline)
         new_question = QPushButton('+ New question'); new_question.setObjectName('secondaryButton'); new_question.clicked.connect(self.start_question); side.addWidget(new_question)
 
         workspace = QWidget(); work = QVBoxLayout(workspace); work.setContentsMargins(28, 22, 28, 20); split.addWidget(workspace); split.setSizes([340, 860])
@@ -419,14 +476,15 @@ class App(QMainWindow):
         self.p_underline_btn.setChecked(self.preview.fontUnderline())
     def update_outline_actions(self):
         selected = self.tree.currentItem() is not None
+        self.add_subsection_btn.setEnabled(selected)
         self.edit_outline.setEnabled(selected); self.delete_outline.setEnabled(selected)
     def edit_selected(self):
         item = self.tree.currentItem()
         if item: self.select_item(item, 0)
     def start_question(self):
         if self.editor_has_content() and QMessageBox.question(self, 'Discard draft?', 'Discard the question currently in the editor?') != QMessageBox.StandardButton.Yes: return
-        s, _ = self.selected_indices(); self.clear_editor()
-        if s is not None: self.section.setCurrentIndex(s)
+        sec_path, _ = self.selected_indices(); self.clear_editor()
+        if sec_path is not None: self._select_section_path(sec_path)
         self.tabs.setCurrentIndex(1); self.text.setFocus()
     def edit_equation(self):
         # PaperEditor owns MathLive and inserts the rendered equation at the
@@ -787,71 +845,230 @@ class App(QMainWindow):
                 imported = import_csv(path)
                 if self.persist(): self.set_exam(imported)
             except Exception as exc: QMessageBox.critical(self,'Import failed',str(exc))
+    def _section_label(self, path):
+        names = []
+        sections = self.exam['sections']
+        for idx in path:
+            sec = sections[idx]
+            names.append(sec.get('name', 'Section'))
+            sections = sec.get('sections', [])
+        return ' › '.join(names)
+
+    def _select_section_path(self, path):
+        target = _as_path(path)
+        for idx in range(self.section.count()):
+            if _as_path(self.section.itemData(idx)) == target:
+                self.section.setCurrentIndex(idx)
+                return
+
+    def _parent_choices(self, exclude_path=None):
+        exclude = _as_path(exclude_path)
+        choices = [('(Top level)', None)]
+        for path, sec in iter_sections(self.exam['sections']):
+            if exclude is not None and path[:len(exclude)] == exclude:
+                continue
+            indent = '  ' * (len(path) - 1)
+            prefix = f'{indent}└ ' if len(path) > 1 else ''
+            choices.append((f"{prefix}{sec.get('name', 'Section')}", path))
+        return choices
+
+    def _sections_list_for_parent(self, parent_path):
+        parent_path = _as_path(parent_path)
+        if parent_path is None:
+            return self.exam['sections']
+        return section_at(self.exam, parent_path).setdefault('sections', [])
+
+    def _remove_section_at(self, path):
+        path = _as_path(path)
+        parent_list = self._sections_list_for_parent(path[:-1] or None)
+        return parent_list.pop(path[-1])
+
+    def _find_question_tree_item(self, sec_path, q_idx):
+        target = (_as_path(sec_path), int(q_idx))
+        def walk(parent_item):
+            count = parent_item.childCount() if parent_item is not None else self.tree.topLevelItemCount()
+            for i in range(count):
+                child = parent_item.child(i) if parent_item is not None else self.tree.topLevelItem(i)
+                if child.data(0, ITEM_KIND_ROLE) == 'question':
+                    raw = child.data(0, ITEM_PATH_ROLE)
+                    if raw is not None and (_as_path(raw[0]), int(raw[1])) == target:
+                        return child
+                found = walk(child)
+                if found is not None:
+                    return found
+            return None
+        return walk(None)
+
     def rebuild(self):
         self.loading=True; self.tree.clear(); self.section.clear()
-        for sec in self.exam['sections']:
-            self.section.addItem(sec.get('name','Section'))
-            item=QTreeWidgetItem(self.tree,[sec.get('name','Section')]); item.setData(0,Qt.ItemDataRole.UserRole,sec); item.setFlags(item.flags() | Qt.ItemFlag.ItemIsDropEnabled)
-            for q in sec.get('questions',[]):
-                summary = (q.get('text') or q.get('passage') or q.get('equation') or ', '.join(q.get('words', [])) or '')
-                child=QTreeWidgetItem(item,[f"{q.get('type','Question')}: {summary[:70]}"]); child.setData(0,Qt.ItemDataRole.UserRole,q); child.setFlags(child.flags() & ~Qt.ItemFlag.ItemIsDropEnabled)
-            item.setExpanded(True)
-        count = sum(len(sec.get('questions', [])) for sec in self.exam['sections'])
-        self.outline_summary.setText(f"{len(self.exam['sections'])} sections  ·  {count} questions")
-        self.outline_hint.setText('Start by adding a section, then add your first question.' if not self.exam['sections'] else 'Drag to reorder or move questions. Double-click to edit.')
+        section_font = QFont(self.urdu_ui_font)
+        section_font.setBold(True)
+        section_count = [0]
+        question_count = [0]
+
+        def add_section_nodes(sections, parent_widget, prefix=()):
+            for idx, sec in enumerate(sections or ()):
+                if not isinstance(sec, dict):
+                    continue
+                path = prefix + (idx,)
+                section_count[0] += 1
+                self.section.addItem(self._section_label(path), path)
+                item = QTreeWidgetItem(parent_widget, [sec.get('name', 'Section')])
+                item.setFont(0, section_font)
+                item.setData(0, ITEM_DATA_ROLE, sec)
+                item.setData(0, ITEM_KIND_ROLE, 'section')
+                item.setData(0, ITEM_PATH_ROLE, path)
+                item.setFlags(item.flags() | Qt.ItemFlag.ItemIsDropEnabled)
+                for q_idx, q in enumerate(sec.get('questions', [])):
+                    question_count[0] += 1
+                    summary = (q.get('text') or q.get('passage') or q.get('equation') or ', '.join(q.get('words', [])) or '')
+                    child = QTreeWidgetItem(item, [f"{q.get('type', 'Question')}: {summary[:70]}"])
+                    child.setData(0, ITEM_DATA_ROLE, q)
+                    child.setData(0, ITEM_KIND_ROLE, 'question')
+                    child.setData(0, ITEM_PATH_ROLE, (path, q_idx))
+                    child.setFlags(child.flags() & ~Qt.ItemFlag.ItemIsDropEnabled)
+                add_section_nodes(sec.get('sections', []), item, path)
+                item.setExpanded(True)
+
+        add_section_nodes(self.exam['sections'], self.tree)
+        self.outline_summary.setText(f"{section_count[0]} sections  ·  {question_count[0]} questions")
+        self.outline_hint.setText('Start by adding a section, then add your first question.' if not self.exam['sections'] else 'Drag to reorder, nest sections, or move questions. Double-click to edit.')
         self.header_title.setText(self.fields['test'].text().strip() or 'Untitled test')
         self.update_outline_actions(); self.loading=False
+
     def tree_moved(self,*args):
-        # A section may only live at the root; questions may only live inside sections.
+        # Sections may live at the root or nested inside other sections;
+        # questions may only live inside sections and cannot hold children.
         edited = None
         if self.edit_item:
-            old_s, old_q = self.edit_item
-            edited = self.exam['sections'][old_s]['questions'][old_q]
-        sections=[]
-        for i in range(self.tree.topLevelItemCount()):
-            item=self.tree.topLevelItem(i); data=item.data(0,Qt.ItemDataRole.UserRole)
-            if not isinstance(data,dict) or 'questions' not in data: self.rebuild(); return
-            sec=copy.deepcopy(data); sec['questions']=[]
+            old_path, old_q = self.edit_item
+            edited = section_at(self.exam, old_path)['questions'][old_q]
+
+        def extract_section(item):
+            data = item.data(0, ITEM_DATA_ROLE)
+            kind = item.data(0, ITEM_KIND_ROLE)
+            if kind != 'section' or not isinstance(data, dict) or 'questions' not in data:
+                return None
+            sec = copy.deepcopy(data)
+            sec['questions'] = []
+            sec['sections'] = []
             for j in range(item.childCount()):
-                child=item.child(j).data(0,Qt.ItemDataRole.UserRole)
-                if not isinstance(child,dict) or 'questions' in child: self.rebuild(); return
-                sec['questions'].append(child)
+                child_item = item.child(j)
+                child_kind = child_item.data(0, ITEM_KIND_ROLE)
+                child_data = child_item.data(0, ITEM_DATA_ROLE)
+                if child_kind == 'section':
+                    sub = extract_section(child_item)
+                    if sub is None:
+                        return None
+                    sec['sections'].append(sub)
+                elif child_kind == 'question' and isinstance(child_data, dict) and 'questions' not in child_data and child_item.childCount() == 0:
+                    sec['questions'].append(child_data)
+                else:
+                    return None
+            if not sec['sections']:
+                sec.pop('sections', None)
+            return sec
+
+        sections = []
+        for i in range(self.tree.topLevelItemCount()):
+            sec = extract_section(self.tree.topLevelItem(i))
+            if sec is None:
+                self.rebuild(); return
             sections.append(sec)
-        self.exam['sections']=sections
+
+        self.exam['sections'] = sections
         self.invalidate_body_edits()
         if edited is not None:
-            self.edit_item = next(((i, j) for i, sec in enumerate(sections) for j, q in enumerate(sec['questions']) if q == edited), None)
+            self.edit_item = next(
+                ((path, j) for path, sec in iter_sections(sections) for j, q in enumerate(sec.get('questions', [])) if q == edited),
+                None,
+            )
         self.rebuild()
-        if self.edit_item: self.section.setCurrentIndex(self.edit_item[0])
+        if self.edit_item:
+            self._select_section_path(self.edit_item[0])
         self.changed(); self.refresh_preview()
+
+    def _create_section(self, default_parent=None):
+        dlg = SectionDialog(self, parent_choices=self._parent_choices(), default_parent=default_parent)
+        if not dlg.exec():
+            return
+        sec = dlg.result_data()
+        sec['questions'] = []
+        parent_path = dlg.parent_path()
+        target = self._sections_list_for_parent(parent_path)
+        target.append(sec)
+        new_path = (parent_path or ()) + (len(target) - 1,)
+        self.invalidate_body_edits()
+        self.rebuild()
+        self._select_section_path(new_path)
+        self.changed(); self.refresh_preview()
+
     def add_section(self):
-        dlg=SectionDialog(self)
-        if dlg.exec():
-            sec=dlg.result_data(); sec['questions']=[]; self.exam['sections'].append(sec); self.invalidate_body_edits(); self.rebuild(); self.section.setCurrentIndex(len(self.exam['sections'])-1); self.changed(); self.refresh_preview()
+        self._create_section(default_parent=None)
+
+    def add_subsection(self):
+        sec_path, _ = self.selected_indices()
+        self._create_section(default_parent=sec_path)
+
     def selected_indices(self):
-        item=self.tree.currentItem()
-        if not item: return None,None
-        if item.parent(): return self.tree.indexOfTopLevelItem(item.parent()),item.parent().indexOfChild(item)
-        return self.tree.indexOfTopLevelItem(item),None
+        item = self.tree.currentItem()
+        if not item:
+            return None, None
+        kind = item.data(0, ITEM_KIND_ROLE)
+        path_data = item.data(0, ITEM_PATH_ROLE)
+        if kind == 'section' and path_data is not None:
+            return _as_path(path_data), None
+        if kind == 'question' and path_data is not None:
+            return _as_path(path_data[0]), int(path_data[1])
+        if item.parent():
+            return (self.tree.indexOfTopLevelItem(item.parent()),), item.parent().indexOfChild(item)
+        return (self.tree.indexOfTopLevelItem(item),), None
+
     def edit_section(self):
-        s,_=self.selected_indices()
-        if s is None: return
-        dlg=SectionDialog(self,self.exam['sections'][s])
-        if dlg.exec(): self.exam['sections'][s].update(dlg.result_data()); self.invalidate_body_edits(); self.rebuild(); self.changed(); self.refresh_preview()
+        sec_path, _ = self.selected_indices()
+        if sec_path is None:
+            return
+        sec = section_at(self.exam, sec_path)
+        old_parent = sec_path[:-1] or None
+        dlg = SectionDialog(self, sec, parent_choices=self._parent_choices(exclude_path=sec_path), default_parent=old_parent)
+        if not dlg.exec():
+            return
+        sec.update(dlg.result_data())
+        new_parent = dlg.parent_path()
+        if new_parent != old_parent:
+            # Resolve destination list before detaching only if unaffected;
+            # safer to track target dict reference first!
+            dest_sec = section_at(self.exam, new_parent) if new_parent is not None else None
+            moved = self._remove_section_at(sec_path)
+            dest_list = self.exam['sections'] if dest_sec is None else dest_sec.setdefault('sections', [])
+            dest_list.append(moved)
+        self.invalidate_body_edits(); self.rebuild(); self.changed(); self.refresh_preview()
+
     def delete_item(self):
         if not self.confirm_discard(): return
-        s,q=self.selected_indices()
-        if s is None: return
-        if QMessageBox.question(self,'Delete','Delete the selected item?') != QMessageBox.StandardButton.Yes: return
-        if q is None: del self.exam['sections'][s]
-        else: del self.exam['sections'][s]['questions'][q]
+        sec_path, q_idx = self.selected_indices()
+        if sec_path is None: return
+        prompt = 'Delete the selected item?'
+        if q_idx is None:
+            sec = section_at(self.exam, sec_path)
+            if sec.get('sections') or sec.get('questions'):
+                prompt = 'Delete this section along with all of its subsections and questions?'
+        if QMessageBox.question(self, 'Delete', prompt) != QMessageBox.StandardButton.Yes: return
+        if q_idx is None:
+            self._remove_section_at(sec_path)
+        else:
+            del section_at(self.exam, sec_path)['questions'][q_idx]
         self.invalidate_body_edits()
         self.clear_editor(); self.rebuild(); self.changed(); self.refresh_preview()
-    def select_item(self,item,column):
-        s,q=self.selected_indices()
-        if q is None: self.edit_section(); return
+
+    def select_item(self, item, column):
+        sec_path, q_idx = self.selected_indices()
+        if sec_path is None: return
+        if q_idx is None: self.edit_section(); return
         if self.editor_has_content() and not self.confirm_discard(): return
-        data=self.exam['sections'][s]['questions'][q]; self.edit_item=(s,q); self.section.setCurrentIndex(s)
+        data = section_at(self.exam, sec_path)['questions'][q_idx]
+        self.edit_item = (sec_path, q_idx)
+        self._select_section_path(sec_path)
         self.set_equation(data.get('equation', ''), data.get('equation_image', ''))
         kind=data.get('type','Short/Long Question'); self.kind.setCurrentText('Multiple choice' if kind=='MCQ' else kind)
         if data.get('text_html'):
@@ -897,8 +1114,9 @@ class App(QMainWindow):
         self.draft_layout.set_image(QImage(), 0., .45)
 
     def save_question(self):
-        s=self.section.currentIndex()
-        if s<0: QMessageBox.warning(self,'Section needed','Add a section first.'); return False
+        sec_idx = self.section.currentIndex()
+        sec_path = _as_path(self.section.currentData()) if sec_idx >= 0 else None
+        if sec_path is None: QMessageBox.warning(self,'Section needed','Add a section first.'); return False
         kind=self.kind.currentText()
         if kind == 'Words / Sentences':
             words = [w.strip() for w in self.words_input.toPlainText().splitlines() if w.strip()]
@@ -956,13 +1174,18 @@ class App(QMainWindow):
             q['passage'] = self.comp_passage.toPlainText()
             q['passage_html'] = self.comp_passage.toHtml()
             q['subquestions'] = comp_subs
+        target_questions = section_at(self.exam, sec_path).setdefault('questions', [])
         if self.edit_item:
-            old_s,old_q=self.edit_item; del self.exam['sections'][old_s]['questions'][old_q]
-            if old_s==s: self.exam['sections'][s]['questions'].insert(old_q,q)
-            else: self.exam['sections'][s]['questions'].append(q)
-        else: self.exam['sections'][s]['questions'].append(q)
+            old_path, old_q = self.edit_item
+            del section_at(self.exam, old_path)['questions'][old_q]
+            if old_path == sec_path:
+                target_questions.insert(old_q, q)
+            else:
+                target_questions.append(q)
+        else:
+            target_questions.append(q)
         self.invalidate_body_edits()
-        self.clear_editor(); self.rebuild(); self.section.setCurrentIndex(s); self.changed(); self.refresh_preview(); return True
+        self.clear_editor(); self.rebuild(); self._select_section_path(sec_path); self.changed(); self.refresh_preview(); return True
     def paper_key(self):
         return (body_key(self.with_answers.isChecked()), 'header', 'footer')[self.paper_part.currentIndex()]
 
@@ -1014,16 +1237,21 @@ class App(QMainWindow):
     def refresh_preview(self):
         for k,field in self.fields.items(): self.exam[k]=field.text()
         self.load_paper_part()
-        current = self.image_selector.currentData()
+        raw_current = self.image_selector.currentData()
+        current = (_as_path(raw_current[0]), int(raw_current[1])) if raw_current is not None else None
         self.image_selector.blockSignals(True); self.image_selector.clear()
-        for si, section in enumerate(self.exam['sections']):
+        for sec_path, section in iter_sections(self.exam['sections']):
+            sec_label = self._section_label(sec_path)
             for qi, q in enumerate(section.get('questions', [])):
                 if q.get('image'):
                     label = q.get('text', '').replace('\n', ' ')[:35] or 'Image question'
-                    self.image_selector.addItem(f"{section.get('name', 'Section')} · {qi+1}. {label}", (si, qi))
+                    self.image_selector.addItem(f"{sec_label} · {qi+1}. {label}", (sec_path, qi))
         if current is not None:
-            found = self.image_selector.findData(current)
-            if found >= 0: self.image_selector.setCurrentIndex(found)
+            for idx in range(self.image_selector.count()):
+                raw = self.image_selector.itemData(idx)
+                if raw is not None and (_as_path(raw[0]), int(raw[1])) == current:
+                    self.image_selector.setCurrentIndex(idx)
+                    break
         self.image_selector.blockSignals(False); self.placement_panel.setVisible(self.image_selector.count() > 0 and self.paper_part.currentIndex() == 0 and self.paper_key() not in self.exam.get('paper_edits', {})); self.select_layout_image()
     def select_layout_image(self, *args):
         selected = self.image_selector.currentData()
@@ -1031,19 +1259,20 @@ class App(QMainWindow):
         self.layout_hint.setText('Drag the image or its lower-right handle. Changes save automatically.' if selected is not None else 'Add an image to a question to arrange it here.')
         if selected is None:
             self.image_layout.set_image(QImage(), 0., .45); return
-        si, qi = selected; q = self.exam['sections'][si]['questions'][qi]
+        sec_path, qi = _as_path(selected[0]), int(selected[1]); q = section_at(self.exam, sec_path)['questions'][qi]
         try: img = QImage.fromData(base64.b64decode(q.get('image', ''), validate=True))
         except (ValueError, TypeError): img = QImage()
         self.image_layout.set_image(img, q.get('image_x', 0.), q.get('image_width', .45), q.get('image_y', 0.))
     def image_layout_changed(self, x, width, y):
         selected = self.image_selector.currentData()
         if selected is None: return
-        si, qi = selected; q = self.exam['sections'][si]['questions'][qi]
+        sec_path, qi = _as_path(selected[0]), int(selected[1]); q = section_at(self.exam, sec_path)['questions'][qi]
         q['image_x'] = x; q['image_width'] = width; q['image_y'] = y
-        if self.edit_item == (si, qi) and self.image == q.get('image'):
+        if self.edit_item == (sec_path, qi) and self.image == q.get('image'):
             self.draft_layout.set_image(self.image_layout.image, x, width, y)
-        item = self.tree.topLevelItem(si).child(qi)
-        item.setData(0, Qt.ItemDataRole.UserRole, q)
+        item = self._find_question_tree_item(sec_path, qi)
+        if item is not None:
+            item.setData(0, ITEM_DATA_ROLE, q)
         self.invalidate_body_edits()
         self.changed()
         self.load_paper_part()
@@ -1112,9 +1341,15 @@ def _self_check():
 
 
 def run():
+    if '--version' in sys.argv[1:] or '-V' in sys.argv[1:]:
+        from . import __version__
+        print(f'Paperify {__version__}')
+        return 0
     _configure_runtime_env()
+    from . import __version__
     app=QApplication(sys.argv)
     app.setApplicationName('Paperify')
+    app.setApplicationVersion(__version__)
     app.setDesktopFileName('paperify')
     icon = _load_app_icon()
     if not icon.isNull():
