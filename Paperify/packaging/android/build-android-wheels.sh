@@ -221,7 +221,7 @@ fi
 
 echo "==> Building shiboken6 & PySide6 (Core,Gui,Widgets) wheels for android_${PLAT_NAME}"
 pushd "${PYSIDE_SETUP_DIR}" >/dev/null
-"${WHEEL_VENV}/bin/python" setup.py bdist_wheel \
+ANDROID_API_VERSION="android-35" "${WHEEL_VENV}/bin/python" setup.py bdist_wheel \
     --ignore-git \
     --parallel="$(nproc)" \
     --standalone \
