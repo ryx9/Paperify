@@ -2,7 +2,7 @@
 import json
 
 from PySide6.QtCore import QByteArray, QMimeData, QPointF, QRectF, Qt, QUrl
-from PySide6.QtGui import QColor, QDrag, QFont, QImage, QKeySequence, QPainter, QPen, QPixmap, QTextCursor, QTextDocument, QTextFormat, QTextImageFormat
+from PySide6.QtGui import QColor, QDrag, QFont, QImage, QKeySequence, QPainter, QPen, QPixmap, QTextCursor, QTextDocument, QTextFormat, QTextImageFormat, QTextTable
 from PySide6.QtWidgets import QApplication, QFileDialog, QInputDialog, QMessageBox, QTextEdit
 
 from .document import clock_png, image_geometry, image_url
@@ -269,6 +269,13 @@ class PaperEditor(QTextEdit):
         cursor = self.textCursor()
         table = cursor.currentTable()
         if table:
+            root = self.document().rootFrame()
+            while table.parentFrame() is not None and table.parentFrame() != root:
+                parent = table.parentFrame()
+                if isinstance(parent, QTextTable):
+                    table = parent
+                else:
+                    break
             cursor.setPosition(table.firstPosition() - 1)
             cursor.setPosition(table.lastPosition() + 1, QTextCursor.MoveMode.KeepAnchor)
         else:

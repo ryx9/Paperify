@@ -224,6 +224,9 @@ class TableQuestionEditor(QWidget):
         self.header_col_cb.toggled.connect(self._refresh_visual_styles)
         self.zebra_cb = QCheckBox('Alternating rows')
         self.zebra_cb.toggled.connect(self._refresh_visual_styles)
+        self.rtl_cb = QCheckBox('RTL')
+        self.rtl_cb.setToolTip('Reverse column order right-to-left for Urdu/Arabic tables')
+        self.rtl_cb.toggled.connect(self._refresh_visual_styles)
         self.borders_combo = QComboBox()
         for label, value in BORDER_OPTIONS:
             self.borders_combo.addItem(label, value)
@@ -234,7 +237,8 @@ class TableQuestionEditor(QWidget):
         if self._mobile:
             style_grid.addWidget(self.header_row_cb, 0, 0)
             style_grid.addWidget(self.header_col_cb, 0, 1)
-            style_grid.addWidget(self.zebra_cb, 1, 0, 1, 2)
+            style_grid.addWidget(self.zebra_cb, 1, 0)
+            style_grid.addWidget(self.rtl_cb, 1, 1)
             style_grid.addWidget(QLabel('Borders'), 2, 0)
             style_grid.addWidget(self.borders_combo, 2, 1)
             style_grid.setColumnStretch(0, 1)
@@ -243,9 +247,10 @@ class TableQuestionEditor(QWidget):
             style_grid.addWidget(self.header_row_cb, 0, 0)
             style_grid.addWidget(self.header_col_cb, 0, 1)
             style_grid.addWidget(self.zebra_cb, 0, 2)
-            style_grid.addWidget(QLabel('Borders'), 0, 3)
-            style_grid.addWidget(self.borders_combo, 0, 4)
-            style_grid.setColumnStretch(4, 1)
+            style_grid.addWidget(self.rtl_cb, 0, 3)
+            style_grid.addWidget(QLabel('Borders'), 0, 4)
+            style_grid.addWidget(self.borders_combo, 0, 5)
+            style_grid.setColumnStretch(5, 1)
         root.addLayout(style_grid)
 
         self.caption_input = QLineEdit()
@@ -322,6 +327,9 @@ class TableQuestionEditor(QWidget):
             'right': Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
         }
 
+        rtl = self.rtl_cb.isChecked()
+        self.table.setLayoutDirection(Qt.LayoutDirection.RightToLeft if rtl else Qt.LayoutDirection.LeftToRight)
+
         self._syncing = True
         try:
             for r in range(self.table.rowCount()):
@@ -344,7 +352,11 @@ class TableQuestionEditor(QWidget):
                     else:
                         item.setBackground(plain_bg)
                         item.setForeground(body_fg)
-                    col_a = self._col_aligns[c] if c < len(self._col_aligns) else 'left'
+                    meta = item.data(Qt.ItemDataRole.UserRole)
+                    cell_a = meta.get('align', '') if isinstance(meta, dict) else ''
+                    col_a = cell_a if cell_a in align_map else (self._col_aligns[c] if c < len(self._col_aligns) else 'left')
+                    if rtl and not cell_a and col_a == 'left':
+                        col_a = 'right'
                     item.setTextAlignment(align_map.get(col_a, align_map['left']))
         finally:
             self._syncing = False
@@ -381,6 +393,9 @@ class TableQuestionEditor(QWidget):
     def _on_item_changed(self, item):
         if self._syncing:
             return
+        meta = item.data(Qt.ItemDataRole.UserRole)
+        if isinstance(meta, dict) and meta.get('html'):
+            item.setData(Qt.ItemDataRole.UserRole, {'html': '', 'align': meta.get('align', '')})
         r, c = self._current_rc()
         if item.row() == r and item.column() == c:
             self._syncing = True
@@ -396,7 +411,11 @@ class TableQuestionEditor(QWidget):
         r, c = self._current_rc()
         self._syncing = True
         try:
-            self._ensure_item(r, c).setText(text)
+            item = self._ensure_item(r, c)
+            meta = item.data(Qt.ItemDataRole.UserRole)
+            if isinstance(meta, dict) and meta.get('html'):
+                item.setData(Qt.ItemDataRole.UserRole, {'html': '', 'align': meta.get('align', '')})
+            item.setText(text)
         finally:
             self._syncing = False
         self.tableChanged.emit()
@@ -587,7 +606,11 @@ class TableQuestionEditor(QWidget):
         try:
             for r in range(self.table.rowCount()):
                 for c in range(self.table.columnCount()):
-                    self._ensure_item(r, c).setText('')
+                    item = self._ensure_item(r, c)
+                    item.setText('')
+                    meta = item.data(Qt.ItemDataRole.UserRole)
+                    if isinstance(meta, dict):
+                        item.setData(Qt.ItemDataRole.UserRole, {'html': '', 'align': meta.get('align', '')})
             self.cell_input.clear()
         finally:
             self._syncing = False
@@ -628,7 +651,7 @@ class TableQuestionEditor(QWidget):
         self._col_widths = _normalise_col_widths(payload.get('col_widths') or [], cols)
         raw_h = list(payload.get('row_heights') or [])
         self._row_heights = [
-            max(MIN_ROW_H, min(MAX_ROW_H, int(raw_h[r]))) if r < len(raw_h) else (38 if r == 0 else 40)
+            max(MIN_ROW_H, min(MAX_ROW_H, int(raw_h[r]))) if r < len(raw_h) else (36 if r == 0 else 38)
             for r in range(rows)
         ]
         raw_align = list(payload.get('align') or [])
@@ -645,12 +668,24 @@ class TableQuestionEditor(QWidget):
                 row_data = raw_cells[r] if r < len(raw_cells) and isinstance(raw_cells[r], list) else []
                 for c in range(cols):
                     cell = row_data[c] if c < len(row_data) else ''
-                    text = cell.get('text', '') if isinstance(cell, dict) else str(cell or '')
-                    self.table.setItem(r, c, QTableWidgetItem(str(text)))
+                    if isinstance(cell, dict):
+                        text = str(cell.get('text') or '')
+                        html = str(cell.get('html') or '')
+                        c_align = str(cell.get('align') or '')
+                    else:
+                        text, html, c_align = str(cell or ''), '', ''
+                    item = QTableWidgetItem(text)
+                    if html or c_align in ('left', 'center', 'right'):
+                        item.setData(Qt.ItemDataRole.UserRole, {
+                            'html': html,
+                            'align': c_align if c_align in ('left', 'center', 'right') else '',
+                        })
+                    self.table.setItem(r, c, item)
             self._update_headers()
             self.header_row_cb.setChecked(bool(payload.get('header_row', True)))
             self.header_col_cb.setChecked(bool(payload.get('header_col', False)))
             self.zebra_cb.setChecked(bool(payload.get('zebra', False)))
+            self.rtl_cb.setChecked(bool(payload.get('rtl', False)))
             border_val = str(payload.get('borders') or 'grid')
             b_idx = max(0, self.borders_combo.findData(border_val))
             self.borders_combo.setCurrentIndex(b_idx)
@@ -673,7 +708,14 @@ class TableQuestionEditor(QWidget):
             for c in range(cols):
                 item = self.table.item(r, c)
                 text = item.text() if item is not None else ''
-                row_cells.append({'text': text, 'html': '', 'align': ''})
+                meta = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
+                html = str(meta.get('html') or '') if isinstance(meta, dict) else ''
+                c_align = str(meta.get('align') or '') if isinstance(meta, dict) else ''
+                row_cells.append({
+                    'text': text,
+                    'html': html,
+                    'align': c_align if c_align in ('left', 'center', 'right') else '',
+                })
             cells.append(row_cells)
         return {
             'rows': rows,
@@ -682,6 +724,7 @@ class TableQuestionEditor(QWidget):
             'header_col': self.header_col_cb.isChecked(),
             'borders': self.borders_combo.currentData() or 'grid',
             'zebra': self.zebra_cb.isChecked(),
+            'rtl': self.rtl_cb.isChecked(),
             'caption': self.caption_input.text().strip(),
             'col_widths': _normalise_col_widths(self._col_widths, cols),
             'row_heights': [

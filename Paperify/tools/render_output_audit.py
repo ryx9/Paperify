@@ -37,12 +37,34 @@ activity = {
         {'kind': 'clock', 'clock': '03:00', 'caption': 'Write the time', 'answer': 'Box'},
         {'kind': 'clock', 'clock': '04:30', 'caption': 'Write the time', 'answer': 'Lines'},
         {'kind': 'image', 'image': tile_image, 'caption': 'Name this picture', 'answer': 'Box'},
+        {'kind': 'prompt', 'caption': 'Name a season of the year', 'answer': 'Lines'},
+    ],
+}
+
+audit_table = {
+    'rows': 3,
+    'cols': 3,
+    'header_row': True,
+    'header_col': True,
+    'borders': 'grid',
+    'zebra': True,
+    'rtl': False,
+    'caption': 'Sample data table with Urdu and LaTeX',
+    'col_widths': [34.0, 33.0, 33.0],
+    'row_heights': [36, 38, 38],
+    'align': ['left', 'center', 'left'],
+    'cells': [
+        [{'text': 'Topic'}, {'text': 'Formula'}, {'text': 'مثال'}],
+        [{'text': 'Area'}, {'text': r'$A = l \times w$'}, {'text': 'مستطیل'}],
+        [{'text': 'Perimeter'}, {'text': r'$P = 2(l + w)$'}, {'text': 'مربع'}],
     ],
 }
 
 questions = [
     {'type': 'Multiple choice', 'text': 'AUDIT MCQ · Choose the correct answer. درست جواب منتخب کریں۔',
      'options': ['The cat is sleeping.', 'The cat is running.', 'بلی کھیل رہی ہے۔']},
+    {'type': 'Multiple choice', 'text': 'درست جواب کا انتخاب کریں۔',
+     'options': ['پاکستان', 'بھارت', 'ایران', 'افغانستان']},
     {'type': 'Fill in the blanks', 'text': 'AUDIT BLANK · The sun rises in the ______.', 'answer_style': 'Lines', 'answer_lines': 1},
     {'type': 'True / False', 'text': 'AUDIT TRUE FALSE · Water freezes at 0°C.', 'answer_style': 'Box', 'answer_lines': 1},
     {'type': 'Sentence completion', 'text': 'AUDIT SENTENCE · I am happy because ______.', 'answer_style': 'Four-line English', 'answer_lines': 2},
@@ -52,6 +74,7 @@ questions = [
     {'type': 'Picture choice', 'text': 'AUDIT WIDE IMAGE · Choose the matching picture.', 'image': landscape, 'image_x': .5, 'image_width': .7, 'options': ['A', 'B', 'C']},
     {'type': 'Clock', 'text': 'AUDIT CLOCK · What time is shown?', 'clock': '09:15', 'answer_style': 'Box', 'answer_lines': 1},
     {'type': 'Multi-column activity', 'text': 'AUDIT ACTIVITY · Look, read and answer.', 'activity_grid': activity},
+    {'type': 'Table', 'text': 'AUDIT TABLE · Complete the table below.', 'table_data': audit_table},
     {'type': 'Short/Long Question', 'text': 'AUDIT EQUATION · Solve the equation.', 'equation': r'\frac53+\frac48', 'answer_style': 'Lines', 'answer_lines': 1},
 ]
 

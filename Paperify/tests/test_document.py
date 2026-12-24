@@ -95,10 +95,14 @@ class DocumentTests(unittest.TestCase):
         exam = {'sections': [{'questions': [{'type': 'MCQ', 'text': 'Pick', 'options': options}]}]}
         doc = make_document(exam)
         doc.setTextWidth(680)
+        html_out = doc.toHtml()
+        for letter in ('A', 'B', 'C', 'D', 'F', 'G'):
+            self.assertIn(f'alt="{letter}"', html_out)
+        self.assertNotIn('alt="E"', html_out)
         layout = doc.documentLayout()
         rects = [layout.blockBoundingRect(doc.find(label).block())
-                 for label in ['A. Red', 'B. Blue', 'C. Green', 'D. Amber',
-                               'F. A longer', 'G. Other']]
+                 for label in ['Red', 'Blue', 'Green', 'Amber',
+                               'A longer explanation', 'Other']]
         self.assertEqual(len({rect.top() for rect in rects[:4]}), 1)
         self.assertTrue(all(a.right() <= b.left() for a, b in zip(rects[:3], rects[1:4])))
         self.assertGreaterEqual(rects[4].top(), rects[0].bottom())
@@ -236,17 +240,11 @@ class DocumentTests(unittest.TestCase):
         self.assertTrue(anchor_frags)
         self.assertGreaterEqual(anchor_frags[0].charFormat().fontWeight(), QFont.Weight.Bold)
 
-        # Choice label 'A.' is bold while option text stays regular weight.
-        opt_cursor = doc.find('A. Apple')
+        # Choice badge 'A' is rendered as a circular image while option text stays regular weight.
+        self.assertIn('alt="A"', doc.toHtml())
+        opt_cursor = doc.find('Apple')
         self.assertFalse(opt_cursor.isNull())
-        opt_block = opt_cursor.block()
-        opt_frags = []
-        it = opt_block.begin()
-        while not it.atEnd():
-            opt_frags.append(it.fragment())
-            it += 1
-        self.assertEqual(opt_frags[0].text(), 'A.')
-        self.assertGreaterEqual(opt_frags[0].charFormat().fontWeight(), QFont.Weight.Bold)
+        self.assertLess(opt_cursor.charFormat().fontWeight(), QFont.Weight.Bold)
 
         # Running footer uses 'subject - class' instead of 'subject • class'.
         footer_text = running_document(exam, 'footer').toPlainText()
@@ -323,8 +321,11 @@ class DocumentTests(unittest.TestCase):
         without_answers = make_document(exam, answers=False)
 
         plain = with_answers.toPlainText()
-        for expected in ('The library was quiet and bright.', '(a) How was the library?', '(b) Pick the setting:', 'A. Library', 'B. Park', 'C. Market'):
+        html_with = with_answers.toHtml()
+        for expected in ('The library was quiet and bright.', '(a) How was the library?', '(b) Pick the setting:', 'Library', 'Park', 'Market'):
             self.assertIn(expected, plain)
+        for letter in ('A', 'B', 'C'):
+            self.assertIn(f'alt="{letter}"', html_with)
 
         # Rich formatting inside passage and sub-question is preserved.
         self.assertGreaterEqual(with_answers.find('quiet').charFormat().fontWeight(), QFont.Weight.Bold)
@@ -601,10 +602,10 @@ class DocumentTests(unittest.TestCase):
         self.assertIn(r'Equation: f(x) = x^2', html_out)
         self.assertIn(r'Equation: 3^2', html_out)
         self.assertIn('data:image/png;base64,', html_out)
-        # All 4 MCQ labels A., B., C., D. present
-        plain = doc.toPlainText()
-        for label in ('A.', 'B.', 'C.', 'D.', 'None of these'):
-            self.assertIn(label, plain)
+        # All 4 MCQ circular badges A, B, C, D present
+        for letter in ('A', 'B', 'C', 'D'):
+            self.assertIn(f'alt="{letter}"', html_out)
+        self.assertIn('None of these', doc.toPlainText())
 
         with tempfile.TemporaryDirectory() as tmp:
             pdf_path = Path(tmp) / 'math_mcq.pdf'
@@ -640,11 +641,20 @@ class DocumentTests(unittest.TestCase):
             self.assertIn('Equation: F = ma', html_out)
             self.assertIn('<img', html_out)
             self.assertIn('text-align:center', html_out)
-            self.assertIn('text-align:right', html_out)
+            # Desired visual right-align on an RTL cell maps to Qt CSS text-align:left
+            # (Qt mirrors left/right inside dir="rtl") while keeping align="right" on <td>.
+            self.assertIn('align="right"', html_out)
+            self.assertIn('dir="rtl" style="margin:0; color:#123d6d; text-align:left"', html_out)
             if style == 'none':
                 self.assertIn('border:0', html_out)
             elif style == 'horizontal':
                 self.assertIn('border-bottom:', html_out)
+
+        # Explicit LTR right-alignment emits CSS text-align:right directly.
+        ltr_right = default_table_data(rows=1, cols=1)
+        ltr_right['align'] = ['right']
+        ltr_right['cells'] = [[{'text': 'Value'}]]
+        self.assertIn('text-align:right', table_question_html(ltr_right, content_width=680))
 
         tdata['borders'] = 'grid'
         exam = {
@@ -706,5 +716,118 @@ class DocumentTests(unittest.TestCase):
             target = Path(tmp) / 'nested' / 'out.bin'
             write_file_bytes(target, b'%PDF-test')
             self.assertEqual(target.read_bytes(), b'%PDF-test')
+
+    def test_mcq_equal_three_columns_and_rtl_badge_mirroring(self):
+        exam_3 = {'sections': [{'questions': [{'type': 'MCQ', 'text': 'Pick one', 'options': ['Lungs', 'Heart', 'Liver']}]}]}
+        doc_3 = make_document(exam_3)
+        doc_3.setTextWidth(680)
+        lay = doc_3.documentLayout()
+        xs = [lay.blockBoundingRect(doc_3.find(w).block()).left() for w in ('Lungs', 'Heart', 'Liver')]
+        self.assertLess(abs((xs[1] - xs[0]) - (xs[2] - xs[1])), 12.0)
+
+        exam_rtl = {'sections': [{'questions': [{'type': 'MCQ', 'text': 'درست جواب منتخب کریں', 'options': ['کراچی', 'لاہور', 'اسلام آباد', 'پشاور']}]}]}
+        doc_rtl = make_document(exam_rtl)
+        doc_rtl.setTextWidth(680)
+        rlay = doc_rtl.documentLayout()
+        rx = [rlay.blockBoundingRect(doc_rtl.find(w).block()).left() for w in ('کراچی', 'لاہور', 'اسلام آباد', 'پشاور')]
+        # In RTL mode, option A sits on the right and D on the left.
+        self.assertTrue(all(a > b for a, b in zip(rx, rx[1:])))
+        for letter in ('A', 'B', 'C', 'D'):
+            self.assertIn(f'alt="{letter}"', doc_rtl.toHtml())
+
+    def test_match_columns_activity_lines_word_widths_and_table_rtl(self):
+        from paperify.document import activity_grid_html, default_table_data, match_columns_html, table_question_html, words_sentences_html
+
+        res = []
+        match_en = match_columns_html({'col_a': ['Brave', 'Honest'], 'col_b': ['Truthful', 'Bold']}, 680, res)
+        self.assertIn('Column A', match_en)
+        self.assertIn('Column B', match_en)
+        match_ur = match_columns_html({'col_a': ['دن', 'رات'], 'col_b': ['شام', 'صبح']}, 680, res)
+        self.assertIn('کالم الف', match_ur)
+        self.assertIn('کالم ب', match_ur)
+        self.assertLess(match_ur.index('کالم ب'), match_ur.index('کالم الف'))
+
+        grid = {
+            'columns': 3,
+            'items': [
+                {'kind': 'clock', 'clock': '03:00', 'caption': 'Time', 'answer': 'Box'},
+                {'kind': 'clock', 'clock': '04:30', 'caption': 'Time', 'answer': 'Lines'},
+                {'kind': 'prompt', 'caption': 'Say hi', 'answer': 'Box'},
+            ],
+        }
+        act_on = activity_grid_html(grid, [], content_width=680, answers=True)
+        act_off = activity_grid_html(grid, [], content_width=680, answers=False)
+        self.assertIn('activity-line-', act_on)
+        self.assertNotIn('activity-line-', act_off)
+        self.assertNotIn('border:1px solid #758899', act_off)
+
+        words_3 = words_sentences_html({'words': ['a', 'b', 'c', 'd', 'e'], 'words_layout': 'columns', 'words_columns': 3}, 680, True, [])
+        self.assertIn('33.33%', words_3)
+        self.assertIn('33.34%', words_3)
+        words_6 = words_sentences_html({'words': ['1', '2', '3', '4', '5', '6'], 'words_layout': 'columns', 'words_columns': 6}, 680, True, [])
+        self.assertIn('16.67%', words_6)
+        self.assertIn('16.65%', words_6)
+
+        tdata = default_table_data(rows=2, cols=3)
+        tdata['rtl'] = True
+        tdata['cells'] = [[{'text': 'اول'}, {'text': 'دوم'}, {'text': 'سوم'}], [{'text': '1'}, {'text': '2'}, {'text': '3'}]]
+        rtl_html = table_question_html(tdata, 680, [])
+        self.assertLess(rtl_html.index('سوم'), rtl_html.index('دوم'))
+        self.assertLess(rtl_html.index('دوم'), rtl_html.index('اول'))
+
+    def test_keep_questions_together_stops_at_rtl_section_banner(self):
+        from PySide6.QtCore import QSizeF
+        from PySide6.QtGui import QTextFormat
+        from paperify.document import keep_questions_together
+
+        exam = {
+            'test': 'RTL Break Test',
+            'sections': [
+                {'name': 'Section A', 'questions': [
+                    {'text': 'First', 'answer_style': 'Lines', 'answer_lines': 8},
+                ]},
+                {'name': 'حصہ دوم', 'is_subject': True, 'page_break': True, 'questions': [
+                    {'text': 'دوسرا سوال', 'answer_style': 'Lines', 'answer_lines': 3},
+                ]},
+            ],
+        }
+        doc = make_document(exam)
+        doc.setPageSize(QSizeF(600, 420))
+        keep_questions_together(doc, 420)
+        q1_block = doc.find('First').block()
+        self.assertFalse(q1_block.blockFormat().pageBreakPolicy() & QTextFormat.PageBreakFlag.PageBreak_AlwaysBefore)
+
+    def test_table_editor_rtl_and_cell_metadata_round_trip(self):
+        from PySide6.QtWidgets import QApplication
+        from paperify.table_editor import TableQuestionEditor
+
+        QApplication.instance() or QApplication([])
+        editor = TableQuestionEditor(mobile=True)
+        editor.resize(360, 640)
+        data = {
+            'rows': 2,
+            'cols': 2,
+            'header_row': True,
+            'header_col': False,
+            'borders': 'grid',
+            'zebra': False,
+            'rtl': True,
+            'caption': 'RTL cap',
+            'col_widths': [50.0, 50.0],
+            'row_heights': [36, 40],
+            'align': ['left', 'center'],
+            'cells': [
+                [{'text': 'اول', 'html': '<b>اول</b>', 'align': 'right'}, {'text': 'دوم', 'html': '', 'align': ''}],
+                [{'text': '1', 'html': '', 'align': ''}, {'text': '2', 'html': '', 'align': ''}],
+            ],
+        }
+        editor.set_data(data)
+        self.assertTrue(editor.rtl_cb.isChecked())
+        out = editor.get_data()
+        self.assertTrue(out['rtl'])
+        self.assertEqual(out['cells'][0][0]['html'], '<b>اول</b>')
+        self.assertEqual(out['cells'][0][0]['align'], 'right')
+        self.assertLessEqual(editor.layout().itemAt(5).minimumSize().width(), 360)
+
 
 

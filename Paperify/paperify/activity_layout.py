@@ -77,10 +77,12 @@ class ActivityGridCanvas(QWidget):
                     painter.drawImage(target, image)
                 else:
                     painter.setPen(QColor('#607486')); painter.drawText(inner, Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignHCenter, 'Image')
-            else:
-                painter.setPen(QColor('#23384a')); painter.drawText(inner, Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignHCenter, item.get('caption', 'Prompt'))
             caption = item.get('caption', '').strip()
-            if caption:
+            if kind == 'prompt':
+                prompt_rect = QRectF(inner.left(), inner.top(), inner.width(), inner.height() * .66)
+                painter.setPen(QColor('#23384a'))
+                painter.drawText(prompt_rect, Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, caption or 'Prompt')
+            elif caption:
                 painter.setPen(QColor('#23384a'))
                 painter.drawText(QRectF(inner.left(), inner.top() + inner.height() * .58, inner.width(), 16),
                                  Qt.AlignmentFlag.AlignCenter, caption)

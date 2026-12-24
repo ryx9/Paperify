@@ -470,8 +470,11 @@ class WorkflowTests(unittest.TestCase):
 
         w.tabs.setCurrentIndex(2)
         plain = w.preview.toPlainText()
-        for expected in ('Amina visited', '(a) Where did Amina go?', '(b) How was the library?', 'A. Quiet', 'B. Noisy'):
+        preview_html = w.preview.toHtml()
+        for expected in ('Amina visited', '(a) Where did Amina go?', '(b) How was the library?', 'Quiet', 'Noisy', 'Closed'):
             self.assertIn(expected, plain)
+        for letter in ('A', 'B', 'C'):
+            self.assertIn(f'alt="{letter}"', preview_html)
 
         # Reload into editor and confirm sub-questions & passage restore
         w.tree.setCurrentItem(w.tree.topLevelItem(0).child(0))
@@ -704,7 +707,9 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn(r'Equation: \frac{1}{2}', preview_html)
         self.assertIn(r'Equation: \frac{3}{4}', preview_html)
         self.assertIn(r'Equation: \sqrt{4}', preview_html)
-        for label in ('A.', 'B.', 'C.', 'D.', 'Value:', 'None of these'):
+        for letter in ('A', 'B', 'C', 'D'):
+            self.assertIn(f'alt="{letter}"', preview_html)
+        for label in ('Value:', 'None of these'):
             self.assertIn(label, w.preview.toPlainText())
 
         # Reopening the saved MCQ for editing must restore inline equation images in self.extra
