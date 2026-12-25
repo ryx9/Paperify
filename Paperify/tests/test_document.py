@@ -829,5 +829,378 @@ class DocumentTests(unittest.TestCase):
         self.assertEqual(out['cells'][0][0]['align'], 'right')
         self.assertLessEqual(editor.layout().itemAt(5).minimumSize().width(), 360)
 
+    def test_type_aliases_and_normalization(self):
+        from paperify.document import TYPE_ALIASES, normalize_question_type
 
+        expected_aliases = {
+            'MCQ': 'Multiple choice',
+            'Picture prompt': 'Short/Long Question',
+            'Sentence completion': 'Fill in the blanks',
+            'Picture choice': 'Multiple choice',
+            'Comprehension passage': 'Comprehension / Sub-questions',
+            'Sub-questions (a, b, c…)': 'Comprehension / Sub-questions',
+            'Clock': 'Activity / Clocks',
+            'Multi-column activity': 'Activity / Clocks',
+        }
+        for legacy, canonical in expected_aliases.items():
+            self.assertEqual(TYPE_ALIASES[legacy], canonical)
+            self.assertEqual(normalize_question_type(legacy), canonical)
+        self.assertEqual(normalize_question_type('Custom type'), 'Custom type')
+        self.assertEqual(normalize_question_type(''), 'Short/Long Question')
 
+    def test_choice_grid_max_cols_and_match_custom_headers(self):
+        from paperify.document import choice_grid, match_columns_html
+
+        font = app.font()
+        res = []
+        opts = ['One', 'Two', 'Three', 'Four']
+        g1 = choice_grid(opts, font, 680, resources=res, max_cols=1)
+        self.assertIn('width="100%"', g1)
+        g2 = choice_grid(opts, font, 680, resources=res, max_cols=2)
+        self.assertIn('width="50%"', g2)
+        g4 = choice_grid(opts, font, 680, resources=res, max_cols=4)
+        self.assertIn('width="25%"', g4)
+        g_auto = choice_grid(opts, font, 680, resources=res, max_cols=0)
+        self.assertIn('One', g_auto)
+        self.assertIn('Four', g_auto)
+
+        m_en = match_columns_html({
+            'col_a_title': 'Word',
+            'col_b_title': 'Antonym',
+            'col_a': ['Hot', 'Big'],
+            'col_b': ['Small', 'Cold'],
+        }, 680, res)
+        self.assertIn('Word', m_en)
+        self.assertIn('Antonym', m_en)
+        self.assertLess(m_en.index('Word'), m_en.index('Antonym'))
+
+        m_ur = match_columns_html({
+            'col_a_title': 'الفاظ',
+            'col_b_title': 'متضاد',
+            'col_a': ['دن', 'گرم'],
+            'col_b': ['ٹھنڈا', 'رات'],
+        }, 680, res)
+        self.assertIn('الفاظ', m_ur)
+        self.assertIn('متضاد', m_ur)
+        self.assertLess(m_ur.index('متضاد'), m_ur.index('الفاظ'))
+
+    def test_new_question_type_renderers(self):
+        from PySide6.QtGui import QTextDocument
+        from paperify.document import (
+            COUNTING_SYMBOLS,
+            circle_tick_html,
+            counting_html,
+            counting_symbols_png,
+            draw_colour_html,
+            fill_blanks_html,
+            ordering_html,
+            picture_choice_html,
+            subquestions_html,
+            tracing_html,
+            true_false_html,
+        )
+
+        # Fill in the blanks (English word bank + Urdu)
+        res = []
+        fb_en = fill_blanks_html({
+            'word_bank': ['east', 'blue'],
+            'blank_items': ['The sun rises in the ___.', 'The sky is ___.'],
+        }, 680, res)
+        self.assertIn('Word Bank', fb_en)
+        self.assertIn('east', fb_en)
+        self.assertIn('border-bottom', fb_en)
+        fb_ur = fill_blanks_html({
+            'word_bank': ['مشرق'],
+            'blank_items': ['سورج ___ سے نکلتا ہے۔'],
+        }, 680, res)
+        self.assertIn('مشرق', fb_ur)
+
+        # True / False styles (boxes, circles, blank) + Urdu labels
+        for style in ('boxes', 'circles', 'blank'):
+            tf_res = []
+            tf_html = true_false_html({'tf_style': style, 'tf_items': ['Sky is blue.']}, 680, tf_res)
+            self.assertIn('Sky is blue.', tf_html)
+            if style in ('boxes', 'circles'):
+                self.assertTrue(any(str(name).startswith(f'tf-{style}-en-') for name, _ in tf_res))
+        tf_ur_res = []
+        tf_ur = true_false_html({'tf_style': 'circles', 'tf_items': ['پانی گیلا ہوتا ہے۔']}, 680, tf_ur_res)
+        self.assertIn('پانی گیلا ہوتا ہے۔', tf_ur)
+        self.assertTrue(any(str(name).startswith('tf-circles-ur-') for name, _ in tf_ur_res))
+
+        # Circle / tick modes
+        ct_res = []
+        ct_circle = circle_tick_html({'ct_mode': 'circle', 'ct_items': ['a / b / c']}, 680, ct_res)
+        ct_tick = circle_tick_html({'ct_mode': 'tick', 'ct_items': ['Tree / Stone']}, 680, ct_res)
+        self.assertIn('&nbsp;a&nbsp;', ct_circle)
+        self.assertIn('&nbsp;b&nbsp;', ct_circle)
+        self.assertIn('&nbsp;c&nbsp;', ct_circle)
+        self.assertIn('Tree', ct_tick)
+        self.assertIn('Stone', ct_tick)
+        self.assertTrue(any(str(name) == 'ct-checkbox-14' for name, _ in ct_res))
+
+        # Ordering / sorting (boxes, sequence, sort_two) + Urdu
+        ord_res = []
+        ord_boxes = ordering_html({'order_mode': 'boxes', 'order_items': ['First', 'Second']}, 680, True, ord_res)
+        self.assertIn('First', ord_boxes)
+        self.assertTrue(any('order-box' in str(name) for name, _ in ord_res))
+        ord_seq = ordering_html({'order_mode': 'sequence', 'order_items': ['45', '12', '89']}, 680, True, ord_res)
+        self.assertIn('12', ord_seq)
+        self.assertIn('border-bottom', ord_seq)
+        ord_sort = ordering_html({
+            'order_mode': 'sort_two',
+            'sort_col_a': 'Fruits',
+            'sort_col_b': 'Vegetables',
+            'order_items': ['Apple', 'Carrot'],
+        }, 680, True, ord_res)
+        self.assertIn('Fruits', ord_sort)
+        self.assertIn('Vegetables', ord_sort)
+        ord_ur = ordering_html({
+            'order_mode': 'sort_two',
+            'sort_col_a': 'پھل',
+            'sort_col_b': 'سبزیاں',
+            'order_items': ['آم', 'آلو'],
+        }, 680, True, ord_res)
+        self.assertLess(ord_ur.index('سبزیاں'), ord_ur.index('پھل'))
+
+        # Tracing / handwriting
+        tr_res = []
+        tr_4 = tracing_html({'trace_style': 'Four-line English', 'trace_repeats': 3, 'trace_items': ['Aa']}, 680, tr_res)
+        tr_lines = tracing_html({'trace_style': 'Lines', 'trace_repeats': 2, 'trace_items': ['Sun']}, 680, tr_res)
+        self.assertIn('height="76"', tr_4)
+        self.assertIn('trace-', tr_lines)
+        self.assertTrue(tr_res)
+
+        # Draw / colour
+        dc = draw_colour_html({'draw_size': 'medium', 'draw_boxes': 3, 'draw_labels': ['Sun', 'Moon']}, 680, [])
+        self.assertIn('Sun', dc)
+        self.assertIn('Moon', dc)
+        self.assertGreaterEqual(dc.count('<table'), 1)
+
+        # Counting (every symbol + clamping 1..20)
+        self.assertEqual(counting_symbols_png('star', 0).height(), counting_symbols_png('star', 1).height())
+        self.assertEqual(counting_symbols_png('star', 99).height(), counting_symbols_png('star', 20).height())
+        cnt_res = []
+        cnt_html = counting_html({
+            'count_items': [{'symbol': sym, 'count': 3, 'label': sym.title()} for sym in COUNTING_SYMBOLS]
+        }, 680, cnt_res)
+        for sym in COUNTING_SYMBOLS:
+            self.assertIn(sym.title(), cnt_html)
+        self.assertEqual(len([n for n, _ in cnt_res if 'count-' in str(n)]), len(COUNTING_SYMBOLS))
+
+        # Picture choice (images + captions + fallback + RTL)
+        img = QImage(80, 60, QImage.Format.Format_RGB32); img.fill(QColor('#9bd0c5'))
+        buf = QBuffer(); buf.open(QIODevice.OpenModeFlag.WriteOnly); img.save(buf, 'PNG')
+        b64 = base64.b64encode(bytes(buf.data())).decode()
+        pc_res = []
+        pc_en = picture_choice_html({'picture_options': [
+            {'image': b64, 'label': 'Green'},
+            {'image': '', 'label': 'Empty Slot'},
+        ]}, 680, pc_res, rtl=False)
+        self.assertIn('Green', pc_en)
+        self.assertIn('Empty Slot', pc_en)
+        self.assertIn('pic-opt-1', pc_en)
+        self.assertIn('height="98"', pc_en)
+        self.assertIn('>&nbsp;</td>', pc_en)
+        pc_ur = picture_choice_html({'picture_options': [
+            {'image': b64, 'label': 'پہلا'},
+            {'image': b64, 'label': 'دوسرا'},
+        ]}, 680, pc_res, rtl=True)
+        self.assertLess(pc_ur.index('دوسرا'), pc_ur.index('پہلا'))
+
+        # Sub-questions with marks and MCQ
+        sub_res = []
+        sub_on = subquestions_html({'subquestions': [
+            {'text': 'Define matter.', 'answer_style': 'Lines', 'answer_lines': 2, 'marks': 2},
+            {'text': 'Pick a gas', 'options': ['Air', 'Rock'], 'answer_style': 'None', 'answer_lines': 1, 'marks': 1},
+        ]}, app.font(), 680, True, sub_res)
+        self.assertIn('(a)', sub_on)
+        self.assertIn('(b)', sub_on)
+        self.assertIn('[2]', sub_on)
+        self.assertIn('[1]', sub_on)
+        self.assertIn('Air', sub_on)
+        doc_sub = QTextDocument(); doc_sub.setHtml(sub_on)
+        self.assertIn('Define matter.', doc_sub.toPlainText())
+
+    def test_exam_builder_features_answer_key_and_pdf_export(self):
+        from paperify.document import exam_total_marks, make_answer_key_document
+
+        exam = {
+            'school': 'DAR-E-ARQAM',
+            'test': 'Term Builder Test',
+            'subject': 'General',
+            'class': 'Grade 4',
+            'instructions': 'Write neatly. Check every question.',
+            'sections': [
+                {
+                    'name': 'Section A',
+                    'questions': [
+                        {'type': 'MCQ', 'text': 'First MCQ', 'options': ['A1', 'B1'], 'marks': 2, 'answer_key': 'A'},
+                        {'type': 'Sentence completion', 'text': 'Fill: Sky is ___.', 'marks': 1, 'answer_key': 'blue', 'show_or': True},
+                    ],
+                },
+                {
+                    'name': 'Section B',
+                    'continue_numbering': True,
+                    'questions': [
+                        {'type': 'Picture prompt', 'text': 'Describe this.', 'marks': 3, 'page_break_before': True, 'answer_key': 'Sample response'},
+                        {'type': 'Sub-questions (a, b, c…)', 'text': 'اردو ذیلی سوالات', 'marks': 0, 'subquestions': [
+                            {'text': 'پہلا جز', 'marks': 2, 'answer_key': 'جواب الف'},
+                            {'text': 'دوسرا جز', 'marks': 2, 'answer_key': 'جواب ب'},
+                        ]},
+                    ],
+                },
+            ],
+        }
+        self.assertEqual(exam_total_marks(exam), 10)
+
+        doc = make_document(exam)
+        plain = doc.toPlainText()
+        self.assertIn('Write neatly. Check every question.', plain)
+        self.assertIn('3. Describe this.', plain)
+        self.assertIn('OR', plain)
+        self.assertIn('[2]', plain)
+        self.assertIn('[3]', plain)
+        # RTL OR separator
+        ur_or = make_document({'sections': [{'questions': [
+            {'text': 'سوال الف'},
+            {'text': 'سوال ب', 'show_or': True},
+        ]}]})
+        self.assertIn('یا', ur_or.toPlainText())
+
+        ak_doc = make_answer_key_document(exam)
+        ak_plain = ak_doc.toPlainText()
+        for expected in ('ANSWER KEY', 'Total Marks: 10', 'A', 'blue', 'Sample response', 'جواب الف', 'جواب ب'):
+            self.assertIn(expected, ak_plain)
+        from PySide6.QtCore import Qt
+        rtl_blocks = []
+        blk = ak_doc.begin()
+        while blk.isValid():
+            if 'جواب الف' in blk.text() or 'جواب ب' in blk.text():
+                rtl_blocks.append(blk.blockFormat().layoutDirection())
+            blk = blk.next()
+        self.assertEqual(rtl_blocks, [Qt.LayoutDirection.RightToLeft, Qt.LayoutDirection.RightToLeft])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ak_pdf = Path(tmp) / 'answer-key.pdf'
+            export_pdf(exam, ak_pdf, answers=True, answer_key=True)
+            self.assertTrue(ak_pdf.read_bytes().startswith(b'%PDF'))
+
+    def test_keep_questions_together_breaks_prompt_and_marks_table(self):
+        from PySide6.QtCore import QSizeF
+        from PySide6.QtGui import QTextCursor, QTextFormat
+        from paperify.document import keep_questions_together
+
+        exam = {
+            'test': 'Marks Pagination Test',
+            'sections': [{
+                'name': 'Section A',
+                'questions': [
+                    {'text': f'Question {i} prompt with marks', 'marks': 4, 'answer_style': 'Lines', 'answer_lines': 6}
+                    for i in range(1, 5)
+                ],
+            }],
+        }
+        doc = make_document(exam)
+        doc.setPageSize(QSizeF(600, 420))
+        keep_questions_together(doc, 420)
+
+        found_table_break = False
+        blk = doc.begin()
+        while blk.isValid():
+            if 'Question ' in blk.text() and 'prompt with marks' in blk.text():
+                tbl = QTextCursor(blk).currentTable()
+                if tbl is not None and (tbl.format().pageBreakPolicy() & QTextFormat.PageBreakFlag.PageBreak_AlwaysBefore):
+                    found_table_break = True
+                    # Cell-level block break should not be set separately when the whole table breaks.
+                    self.assertFalse(blk.blockFormat().pageBreakPolicy() & QTextFormat.PageBreakFlag.PageBreak_AlwaysBefore)
+            blk = blk.next()
+        self.assertTrue(found_table_break)
+
+    def test_streamlined_renderers_urdu_rtl_and_unified_dispatch(self):
+        import base64
+        from PySide6.QtCore import QBuffer, QIODevice
+        from PySide6.QtGui import QColor, QImage
+        from paperify.document import (
+            activity_grid_html,
+            counting_html,
+            draw_colour_html,
+            make_answer_key_document,
+            picture_choice_html,
+            tracing_row_png,
+        )
+
+        # 1. Urdu RTL tracing puts the darker model copy on the rightmost slot
+        img_ur = tracing_row_png('پاکستان', 'Lines', 4, 640)
+        w = img_ur.width()
+        h = img_ur.height()
+        # Compare dark pixel ink in leftmost quarter vs rightmost quarter (excluding bottom baseline)
+        def ink_darkness(x0, x1):
+            total = 0
+            for x in range(x0, x1, 4):
+                for y in range(4, int(h * 0.72), 4):
+                    c = img_ur.pixelColor(x, y)
+                    total += (255 - c.red()) + (255 - c.green()) + (255 - c.blue())
+            return total
+        self.assertGreater(ink_darkness(int(w * 0.75), w - 4), ink_darkness(4, int(w * 0.25)))
+
+        # 2. Urdu RTL draw / colour reverses box order (first label on right)
+        dc_ur = draw_colour_html({'draw_size': 'small', 'draw_boxes': 2, 'draw_labels': ['سورج', 'چاند']}, 680, [])
+        self.assertLess(dc_ur.index('چاند'), dc_ur.index('سورج'))
+
+        # 3. Urdu RTL counting mirrors answer box to the left and uses vector order-box badge
+        cnt_res = []
+        cnt_ur = counting_html({
+            'text': 'اشکال گنیں',
+            'count_items': [{'symbol': 'star', 'count': 4, 'label': 'ستارے'}],
+        }, 680, cnt_res)
+        self.assertIn('order-box-46x32', cnt_ur)
+        self.assertLess(cnt_ur.index('order-box-46x32'), cnt_ur.index('ستارے'))
+
+        # 4. Picture choice respects mcq_columns override (2 cols -> width="50%")
+        img = QImage(80, 60, QImage.Format.Format_RGB32); img.fill(QColor('#9bd0c5'))
+        buf = QBuffer(); buf.open(QIODevice.OpenModeFlag.WriteOnly); img.save(buf, 'PNG')
+        b64 = base64.b64encode(bytes(buf.data())).decode()
+        pc_res = []
+        pc_2 = picture_choice_html({
+            'mcq_columns': 2,
+            'picture_options': [
+                {'image': b64, 'label': 'One'},
+                {'image': b64, 'label': 'Two'},
+                {'image': b64, 'label': 'Three'},
+            ],
+        }, 680, pc_res)
+        self.assertIn('width="50%"', pc_2)
+
+        # 5. Single-column Activity / Clocks scales clock generously (>104px)
+        act_res = []
+        act_1 = activity_grid_html({
+            'columns': 1,
+            'items': [{'kind': 'clock', 'clock': '09:15', 'caption': 'What time?', 'answer': 'Box'}],
+        }, act_res, 680, True)
+        self.assertIn('width="140"', act_1)
+
+        # 6. Unified dispatch in make_document & Answer Key 'See parts below'
+        exam = {
+            'test': 'Unified Dispatch Test',
+            'sections': [{
+                'name': 'Sec A',
+                'questions': [
+                    {'type': 'Multiple choice', 'mcq_mode': 'picture', 'mcq_columns': 2,
+                     'text': 'Pick colour', 'picture_options': [{'image': b64, 'label': 'Mint'}, {'image': b64, 'label': 'Sky'}]},
+                    {'type': 'Comprehension / Sub-questions', 'text': '', 'subquestions': [
+                        {'text': 'Part one', 'marks': 2, 'answer_key': 'Ans one'},
+                    ]},
+                    {'type': 'Activity / Clocks', 'text': 'Tell the time', 'activity_grid': {
+                        'columns': 1, 'items': [{'kind': 'clock', 'clock': '10:30', 'caption': '', 'answer': 'Box'}],
+                    }},
+                ],
+            }],
+        }
+        doc = make_document(exam)
+        plain = doc.toPlainText()
+        self.assertIn('Mint', plain)
+        self.assertIn('Answer the following parts:', plain)
+        self.assertIn('(a) Part one', plain)
+        ak_doc = make_answer_key_document(exam)
+        self.assertIn('See parts below', ak_doc.toPlainText())
+        self.assertIn('Ans one', ak_doc.toPlainText())

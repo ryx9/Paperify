@@ -10,10 +10,31 @@ import tempfile
 import time
 from pathlib import Path
 from functools import lru_cache
-from PySide6.QtCore import Qt, QRectF, QBuffer, QIODevice, QSizeF, QUrl, QMarginsF, QFile
-from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPen, QTextDocument, QPageSize, QPageLayout, QPdfWriter, QFontDatabase, QTextFormat, QTextCursor, QAbstractTextDocumentLayout, QFontMetricsF, QFontMetrics
+from PySide6.QtCore import Qt, QPointF, QRectF, QBuffer, QIODevice, QSizeF, QUrl, QMarginsF, QFile
+from PySide6.QtGui import (
+    QBrush, QColor, QFont, QImage, QPainter, QPainterPath, QPen, QPolygonF,
+    QTextDocument, QPageSize, QPageLayout, QPdfWriter, QFontDatabase, QTextFormat,
+    QTextCursor, QAbstractTextDocumentLayout, QFontMetricsF, QFontMetrics,
+)
 
 FIXED_SCHOOL_NAME = 'DAR-E-ARQAM SCHOOLS'
+
+TYPE_ALIASES = {
+    'MCQ': 'Multiple choice',
+    'Picture prompt': 'Short/Long Question',
+    'Sentence completion': 'Fill in the blanks',
+    'Picture choice': 'Multiple choice',
+    'Comprehension passage': 'Comprehension / Sub-questions',
+    'Sub-questions (a, b, c…)': 'Comprehension / Sub-questions',
+    'Clock': 'Activity / Clocks',
+    'Multi-column activity': 'Activity / Clocks',
+}
+
+
+def normalize_question_type(raw_type):
+    """Map legacy question type labels onto canonical Paperify types."""
+    typ = str(raw_type or 'Short/Long Question').strip()
+    return TYPE_ALIASES.get(typ, typ) or 'Short/Long Question'
 
 
 def is_android():
@@ -468,7 +489,7 @@ def _ensure_choice_badge_resource(label, resources, logical_size=18):
     return image_url(choice_badge_png(label, logical_size=logical_size))
 
 
-def choice_grid(options, font, content_width, options_html=None, resources=None, rtl=None):
+def choice_grid(options, font, content_width, options_html=None, resources=None, rtl=None, max_cols=None):
     """Pack circular-badged MCQ choices into balanced, RTL-aware rows."""
     metrics = QFontMetricsF(font)
     options = list(options or [])
@@ -476,6 +497,13 @@ def choice_grid(options, font, content_width, options_html=None, resources=None,
     count = max(len(options), len(options_html))
     badge_size = 18
     badge_slot = badge_size + 7  # circle width + clean gap before text
+
+    try:
+        forced_cols = int(max_cols) if max_cols else 0
+    except (TypeError, ValueError):
+        forced_cols = 0
+    if forced_cols not in (1, 2, 4):
+        forced_cols = 0
 
     entries = []
     for index in range(count):
@@ -494,7 +522,10 @@ def choice_grid(options, font, content_width, options_html=None, resources=None,
         img_width = sum(float(w) + 4 for w in _IMG_WIDTH_RE.findall(rendered_html))
         total_width = badge_slot + text_width + img_width
         # Natural column span out of 4 slots, keeping generous padding & gutter.
-        span = min(4, max(1, math.ceil((total_width + 16) * 4 / max(120, content_width))))
+        if forced_cols:
+            span = 4 // forced_cols
+        else:
+            span = min(4, max(1, math.ceil((total_width + 16) * 4 / max(120, content_width))))
         entries.append((visible_text or plain, letter, rendered_html, span, total_width))
 
     if not entries:
@@ -616,10 +647,10 @@ def match_columns_html(question, content_width=680, resources=None):
         rows.append((a_cell, a_vis, b_cell, b_vis))
 
     rtl_mode = total_non_empty > 0 and rtl_hits > total_non_empty / 2
-    hdr_a = 'کالم الف' if rtl_mode else 'Column A'
-    hdr_b = 'کالم ب' if rtl_mode else 'Column B'
-    hdr_a_dir = 'rtl' if rtl_mode else 'ltr'
-    hdr_b_dir = 'rtl' if rtl_mode else 'ltr'
+    hdr_a = str(question.get('col_a_title') or '').strip() or ('کالم الف' if rtl_mode else 'Column A')
+    hdr_b = str(question.get('col_b_title') or '').strip() or ('کالم ب' if rtl_mode else 'Column B')
+    hdr_a_dir = direction(hdr_a) if question.get('col_a_title') else ('rtl' if rtl_mode else 'ltr')
+    hdr_b_dir = direction(hdr_b) if question.get('col_b_title') else ('rtl' if rtl_mode else 'ltr')
     hdr_a_html = _scale_urdu_runs(esc(hdr_a), URDU_BODY_PT - 0.5)
     hdr_b_html = _scale_urdu_runs(esc(hdr_b), URDU_BODY_PT - 0.5)
 
@@ -725,8 +756,8 @@ def activity_grid_html(grid, resources, content_width=680, answers=True):
     rtl_mode = rtl_captions > len(items) / 2
 
     inner_tile_w = max(90, int((content_width / columns) - 22))
-    media_max_w = max(72, min(150, inner_tile_w - 6))
-    media_max_h = 104 if columns <= 3 else 88
+    media_max_w = max(72, min(220 if columns == 1 else 150, inner_tile_w - 6))
+    media_max_h = 140 if columns == 1 else (104 if columns <= 3 else 88)
 
     parts = ['<table width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse; margin-top:4px; margin-bottom:6px">']
     for row_start in range(0, len(items), columns):
@@ -741,7 +772,7 @@ def activity_grid_html(grid, resources, content_width=680, answers=True):
                 clock_val = item.get('clock', '')
                 name = f'activity-clock-{len(resources)}'
                 resources.append((name, QImage.fromData(clock_png(clock_val))))
-                side = min(media_max_h, media_max_w)
+                side = min(media_max_h, 140 if columns == 1 else media_max_w)
                 media_td = f'<img src="{name}" alt="Clock: {esc(clock_val)}" width="{side}" height="{side}">'
                 tile_parts.append(
                     f'<table width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse"><tr>'
@@ -1270,6 +1301,15 @@ def comprehension_html(question, font, content_width, answers, resources):
         )
 
     subquestions = [sq for sq in (question.get('subquestions') or []) if isinstance(sq, dict)]
+    if subquestions:
+        parts.append(subquestions_html({'subquestions': subquestions}, font, content_width, answers, resources))
+    return ''.join(parts)
+
+
+def subquestions_html(question, font, content_width, answers, resources):
+    """Render indented (a), (b), (c)... sub-questions with optional marks, MCQ choices, and answer space."""
+    parts = []
+    subquestions = [sq for sq in (question.get('subquestions') or []) if isinstance(sq, dict)]
     sub_width = max(240, content_width - 22)
     for idx, sub in enumerate(subquestions):
         sub_plain = str(sub.get('text') or '')
@@ -1285,6 +1325,10 @@ def comprehension_html(question, font, content_width, answers, resources):
         label = f'({chr(97 + idx)})' if idx < 26 else f'({idx + 1})'
         marker_text = _bidi_ltr_badge(label) if sub_dir == 'rtl' else label
         marker = f'<b style="color:#123d6d">{marker_text}</b> '
+        try:
+            sub_marks = int(sub.get('marks') or 0)
+        except (TypeError, ValueError):
+            sub_marks = 0
         if sub_html.strip() and (sub_plain.strip() or '<img' in sub_html.lower()):
             prompt_html = _inject_prefix_in_rich_fragment(
                 _scale_urdu_runs(render_inline_latex(_extract_body_fragment(sub_html), resources), URDU_BODY_PT),
@@ -1295,6 +1339,16 @@ def comprehension_html(question, font, content_width, answers, resources):
             prompt_html = (
                 f'<p dir="{sub_dir}" style="margin-top:4px; margin-bottom:2px; text-align:{css_align}">'
                 f'{marker}{_scale_urdu_runs(render_inline_latex(esc(sub_plain), resources), URDU_BODY_PT)}</p>'
+            )
+
+        if sub_marks > 0:
+            badge = f'<p style="margin:4px 0 2px; color:#123d6d; font-size:9pt; font-weight:bold; text-align:{"left" if sub_dir == "rtl" else "right"}"><b>[{sub_marks}]</b></p>'
+            p_cell = f'<td width="90%" valign="top">{prompt_html}</td>'
+            m_cell = f'<td width="10%" valign="top" align="{"left" if sub_dir == "rtl" else "right"}">{badge}</td>'
+            prompt_html = (
+                '<table width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse"><tr>'
+                + (f'{m_cell}{p_cell}' if sub_dir == 'rtl' else f'{p_cell}{m_cell}')
+                + '</tr></table>'
             )
 
         inner = [prompt_html]
@@ -1311,6 +1365,811 @@ def comprehension_html(question, font, content_width, answers, resources):
             + '</tr></table>'
         )
     return ''.join(parts)
+
+
+_BLANK_RUN_RE = re.compile(r'_{2,}')
+
+
+def _render_blanks_in_html(html_fragment):
+    """Replace 2+ underscore runs in text nodes with crisp uniform writing blanks."""
+    segments = _HTML_TAG_RE.split(str(html_fragment or ''))
+    for idx in range(0, len(segments), 2):
+        seg = segments[idx]
+        if '__' in seg:
+            segments[idx] = _BLANK_RUN_RE.sub(
+                lambda m: f'<span style="color:#4a6073"><u>{"&nbsp;" * max(10, min(28, len(m.group(0)) * 2))}</u></span>',
+                seg,
+            )
+    return ''.join(segments)
+
+
+def _word_bank_box_html(words, words_html, resources, title_override=''):
+    """Render a compact framed Word Bank box suitable for Fill in the Blanks and Sorting."""
+    items = []
+    words = list(words or [])
+    words_html = list(words_html or [])
+    for idx in range(max(len(words), len(words_html))):
+        plain = str(words[idx]).strip() if idx < len(words) else ''
+        rich = str(words_html[idx]).strip() if idx < len(words_html) else ''
+        has_rich = bool(rich) and ('<img' in rich.lower() or bool(_strip_html_tags(rich).strip()))
+        if not plain and not has_rich:
+            continue
+        rendered = render_inline_latex(rich if has_rich else esc(plain), resources)
+        items.append((_strip_html_tags(rendered) or plain, rendered))
+    if not items:
+        return ''
+    rtl_majority = sum(1 for p, _ in items if direction(p) == 'rtl') > len(items) / 2
+    cols = min(len(items), 5 if len(items) >= 5 else max(2, len(items)))
+    col_widths = _equal_col_widths(cols)
+    title = title_override or ('ذخیرہ الفاظ' if rtl_majority else 'Word Bank')
+    title_dir = direction(title)
+    title_align = _qt_text_align('center', title_dir)
+    parts = [
+        '<table width="100%" cellspacing="0" cellpadding="0" bgcolor="#f4f8fb" '
+        'style="border-collapse:collapse; border:1px solid #8ba0b1; margin-top:4px; margin-bottom:6px">'
+        f'<tr><td colspan="{cols}" bgcolor="#e7eef6" align="center" '
+        'style="border-bottom:1px solid #b4c4d2; padding:4px 8px">'
+        f'<p dir="{title_dir}" style="margin:0; color:#123d6d; font-size:9pt; font-weight:bold; text-align:{title_align}">'
+        f'<b>{_scale_urdu_runs(esc(title), URDU_CAPTION_PT)}</b></p></td></tr>'
+    ]
+    for start in range(0, len(items), cols):
+        chunk = items[start:start + cols]
+        cells = []
+        for offset, (plain, rich_html) in enumerate(chunk):
+            w_dir = direction(plain)
+            pct = col_widths[offset]
+            css_align = _qt_text_align('center', w_dir)
+            cells.append(
+                f'<td width="{pct:g}%" align="center" valign="middle" '
+                'style="border:1px solid #dce6ee; padding:5px 6px">'
+                f'<p dir="{w_dir}" style="margin:0; font-weight:bold; text-align:{css_align}">'
+                f'<b>{_scale_urdu_runs(rich_html, URDU_BODY_PT)}</b></p></td>'
+            )
+        for fill in range(len(chunk), cols):
+            cells.append(f'<td width="{col_widths[fill]:g}%" style="border:1px solid #dce6ee; padding:5px 6px">&nbsp;</td>')
+        if rtl_majority:
+            cells.reverse()
+        parts.append('<tr>' + ''.join(cells) + '</tr>')
+    parts.append('</table>')
+    return ''.join(parts)
+
+
+def fill_blanks_html(question, content_width, resources):
+    """Render optional Word Bank plus numbered fill-in-the-blank statements."""
+    parts = []
+    wb_html = _word_bank_box_html(question.get('word_bank'), question.get('word_bank_html'), resources)
+    if wb_html:
+        parts.append(wb_html)
+    raw_items = list(question.get('blank_items') or [])
+    raw_html = list(question.get('blank_items_html') or [])
+    rows = []
+    for idx in range(max(len(raw_items), len(raw_html))):
+        plain = str(raw_items[idx]).strip() if idx < len(raw_items) else ''
+        rich = str(raw_html[idx]).strip() if idx < len(raw_html) else ''
+        has_rich = bool(rich) and ('<img' in rich.lower() or bool(_strip_html_tags(rich).strip()))
+        if not plain and not has_rich:
+            continue
+        rendered = _render_blanks_in_html(render_inline_latex(rich if has_rich else esc(plain), resources))
+        rows.append((_strip_html_tags(rendered) or plain, rendered))
+    if rows:
+        parts.append('<table width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse; margin-top:2px; margin-bottom:4px">')
+        for idx, (plain, rendered) in enumerate(rows, 1):
+            item_dir = direction(plain)
+            num_txt = _bidi_ltr_badge(f'({chr(96 + idx)})') if idx <= 26 else _bidi_ltr_badge(f'({idx})')
+            css_align = _qt_text_align('right' if item_dir == 'rtl' else 'left', item_dir)
+            idx_cell = (
+                f'<td width="28" valign="top" style="padding:4px 4px 4px 0">'
+                f'<p dir="ltr" style="margin:0; color:#123d6d; font-weight:bold; text-align:{"right" if item_dir == "rtl" else "left"}"><b>{num_txt}</b></p></td>'
+            )
+            txt_cell = (
+                f'<td valign="top" style="padding:4px 2px">'
+                f'<p dir="{item_dir}" style="margin:0; text-align:{css_align}">{_scale_urdu_runs(rendered, URDU_BODY_PT)}</p></td>'
+            )
+            parts.append('<tr>' + (f'{txt_cell}{idx_cell}' if item_dir == 'rtl' else f'{idx_cell}{txt_cell}') + '</tr>')
+        parts.append('</table>')
+    return ''.join(parts)
+
+
+@lru_cache(maxsize=8)
+def _tf_box_png(label, width=32, height=22, circular=False):
+    """Draw a crisp printable True/False response box or circle badge."""
+    scale = 4
+    img = QImage(int(width * scale), int(height * scale), QImage.Format.Format_ARGB32)
+    img.fill(Qt.GlobalColor.transparent)
+    p = QPainter(img)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+    stroke = 1.2 * scale
+    inset = stroke / 2 + 1.0
+    p.setPen(QPen(QColor('#1a3552'), stroke))
+    p.setBrush(QColor('#ffffff'))
+    rect = QRectF(inset, inset, img.width() - inset * 2, img.height() - inset * 2)
+    if circular:
+        p.drawRoundedRect(rect, rect.height() / 2, rect.height() / 2)
+    else:
+        p.drawRoundedRect(rect, 3 * scale, 3 * scale)
+    text = str(label or '').strip()
+    is_urdu = any('\u0600' <= ch <= '\u08ff' for ch in text)
+    font = QFont(register_urdu_font() if is_urdu else 'Liberation Sans')
+    if not is_urdu:
+        font.setFamilies(['Liberation Sans', 'Noto Sans', 'DejaVu Sans', 'Arial'])
+    font.setPixelSize(max(10, round(img.height() * (0.58 if is_urdu else 0.50))))
+    font.setBold(True)
+    p.setFont(font)
+    p.setPen(QColor('#123d6d'))
+    p.drawText(QRectF(0, 0, img.width(), img.height()), Qt.AlignmentFlag.AlignCenter, text)
+    p.end()
+    return img
+
+
+def _ensure_ui_badge(cache_name, image, resources):
+    if resources is not None:
+        if not any(existing == cache_name for existing, _ in resources):
+            resources.append((cache_name, image))
+        return cache_name
+    return image_url(image)
+
+
+def true_false_html(question, content_width, resources):
+    """Render True / False statements with [ T ] [ F ] boxes, circles, or blank lines."""
+    tf_style = str(question.get('tf_style') or 'boxes')
+    if tf_style not in ('boxes', 'circles', 'blank'):
+        tf_style = 'boxes'
+    raw_items = list(question.get('tf_items') or [])
+    raw_html = list(question.get('tf_items_html') or [])
+    items = []
+    for idx in range(max(len(raw_items), len(raw_html))):
+        plain = str(raw_items[idx]).strip() if idx < len(raw_items) else ''
+        rich = str(raw_html[idx]).strip() if idx < len(raw_html) else ''
+        has_rich = bool(rich) and ('<img' in rich.lower() or bool(_strip_html_tags(rich).strip()))
+        if not plain and not has_rich:
+            continue
+        rendered = render_inline_latex(rich if has_rich else esc(plain), resources)
+        items.append((_strip_html_tags(rendered) or plain, rendered))
+
+    q_rtl = direction(str(question.get('text') or '')) == 'rtl'
+    rtl_mode = (sum(1 for p, _ in items if direction(p) == 'rtl') > len(items) / 2) if items else q_rtl
+
+    def _response_cell():
+        if tf_style == 'blank':
+            return (
+                '<td width="92" valign="middle" align="center" style="padding:4px 6px">'
+                '<p style="margin:0; color:#4a6073; text-align:center"><u>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</u></p></td>'
+            )
+        circular = tf_style == 'circles'
+        if rtl_mode:
+            t_lbl, f_lbl = 'صحیح', 'غلط'
+            w, h = (44, 24) if not circular else (48, 24)
+        else:
+            t_lbl, f_lbl = ('True', 'False') if circular else ('T', 'F')
+            w, h = (46, 22) if circular else (26, 22)
+        t_src = _ensure_ui_badge(f'tf-{tf_style}-{"ur" if rtl_mode else "en"}-t', _tf_box_png(t_lbl, w, h, circular=circular), resources)
+        f_src = _ensure_ui_badge(f'tf-{tf_style}-{"ur" if rtl_mode else "en"}-f', _tf_box_png(f_lbl, w, h, circular=circular), resources)
+        col_w = (w * 2) + 28
+        imgs = (
+            f'<img src="{t_src}" alt="{esc(t_lbl)}" width="{w}" height="{h}">'
+            '&nbsp;&nbsp;'
+            f'<img src="{f_src}" alt="{esc(f_lbl)}" width="{w}" height="{h}">'
+        )
+        return f'<td width="{col_w}" valign="middle" align="center" style="padding:4px 4px"><p style="margin:0; text-align:center">{imgs}</p></td>'
+
+    if not items:
+        return (
+            '<table width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse; margin-top:3px; margin-bottom:4px"><tr>'
+            + (_response_cell() + '<td>&nbsp;</td>' if rtl_mode else '<td>&nbsp;</td>' + _response_cell())
+            + '</tr></table>'
+        )
+
+    parts = ['<table width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse; margin-top:4px; margin-bottom:6px">']
+    for idx, (plain, rendered) in enumerate(items, 1):
+        is_last = idx == len(items)
+        b_bot = '1px solid #96a8b7' if is_last else '1px solid #dce6ee'
+        b_top = 'border-top:1px solid #96a8b7; ' if idx == 1 else ''
+        bg = ' bgcolor="#f9fbfd"' if idx % 2 == 0 else ''
+        item_dir = direction(plain)
+        num_txt = _bidi_ltr_badge(f'{idx}.') if rtl_mode or item_dir == 'rtl' else f'{idx}.'
+        css_align = _qt_text_align('right' if rtl_mode else 'left', item_dir)
+        idx_td = (
+            f'<td width="28" valign="middle"{bg} style="{b_top}border-bottom:{b_bot}; padding:6px 4px 6px 8px">'
+            f'<p dir="ltr" style="margin:0; color:#123d6d; font-weight:bold; text-align:{"right" if rtl_mode else "left"}"><b>{num_txt}</b></p></td>'
+        )
+        txt_td = (
+            f'<td valign="middle"{bg} style="{b_top}border-bottom:{b_bot}; padding:6px 8px">'
+            f'<p dir="{item_dir}" style="margin:0; text-align:{css_align}">{_scale_urdu_runs(rendered, URDU_BODY_PT)}</p></td>'
+        )
+        resp_td = _response_cell().replace('<td ', f'<td{bg} ', 1).replace('style="padding:', f'style="{b_top}border-bottom:{b_bot}; padding:', 1)
+        row_html = f'{resp_td}{txt_td}{idx_td}' if rtl_mode else f'{idx_td}{txt_td}{resp_td}'
+        parts.append(f'<tr>{row_html}</tr>')
+    parts.append('</table>')
+    return ''.join(parts)
+
+
+@lru_cache(maxsize=2)
+def _checkbox_png(logical_size=14):
+    scale = 4
+    px = int(logical_size * scale)
+    img = QImage(px, px, QImage.Format.Format_ARGB32)
+    img.fill(Qt.GlobalColor.transparent)
+    p = QPainter(img)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    stroke = 1.3 * scale
+    inset = stroke / 2 + 1.0
+    p.setPen(QPen(QColor('#1a3552'), stroke))
+    p.setBrush(QColor('#ffffff'))
+    p.drawRoundedRect(QRectF(inset, inset, px - inset * 2, px - inset * 2), 2.5 * scale, 2.5 * scale)
+    p.end()
+    return img
+
+
+def circle_tick_html(question, content_width, resources):
+    """Render rows of selectable choices for circling or ticking checkboxes."""
+    mode = str(question.get('ct_mode') or 'circle')
+    if mode not in ('circle', 'tick'):
+        mode = 'circle'
+    raw_items = list(question.get('ct_items') or [])
+    rows = []
+    for raw in raw_items:
+        line = str(raw or '').strip()
+        if not line:
+            continue
+        label = ''
+        choices_str = line
+        if ':' in line and not line.startswith('http'):
+            head, tail = line.split(':', 1)
+            if tail.strip():
+                label, choices_str = head.strip(), tail.strip()
+        if '/' in choices_str:
+            choices = [c.strip() for c in choices_str.split('/') if c.strip()]
+        elif '|' in choices_str:
+            choices = [c.strip() for c in choices_str.split('|') if c.strip()]
+        elif ',' in choices_str:
+            choices = [c.strip() for c in choices_str.split(',') if c.strip()]
+        else:
+            choices = [choices_str]
+        rows.append((label, choices))
+    if not rows:
+        return ''
+
+    sample_all = ' '.join(f'{lbl} {" ".join(ch)}' for lbl, ch in rows)
+    rtl_mode = direction(sample_all) == 'rtl'
+    cb_src = _ensure_ui_badge('ct-checkbox-14', _checkbox_png(14), resources) if mode == 'tick' else ''
+
+    parts = ['<table width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse; margin-top:4px; margin-bottom:6px">']
+    for idx, (label, choices) in enumerate(rows, 1):
+        is_last = idx == len(rows)
+        b_bot = '1px solid #d5e0e8' if not is_last else '1px solid #96a8b7'
+        num_txt = _bidi_ltr_badge(f'{idx}.') if rtl_mode else f'{idx}.'
+        chip_cells = []
+        if label:
+            l_dir = direction(label)
+            lbl_html = f'<b dir="{l_dir}">{_scale_urdu_runs(render_inline_latex(esc(label), resources), URDU_BODY_PT)}:</b>'
+            chip_cells.append(
+                f'<td valign="middle" style="padding:3px 10px 3px 2px">'
+                f'<p dir="{l_dir}" style="margin:0">{lbl_html}</p></td>'
+            )
+        for choice in choices:
+            c_dir = direction(choice)
+            c_html = _scale_urdu_runs(render_inline_latex(esc(choice), resources), URDU_BODY_PT)
+            if mode == 'tick':
+                cb_img = f'<img src="{cb_src}" alt="[ ]" width="14" height="14">'
+                chip_cells.append(
+                    f'<td valign="middle" style="padding:3px 14px 3px 2px">'
+                    f'<p dir="{c_dir}" style="margin:0">{c_html}&nbsp;{cb_img}</p></td>'
+                    if rtl_mode else
+                    f'<td valign="middle" style="padding:3px 16px 3px 2px">'
+                    f'<p dir="{c_dir}" style="margin:0">{cb_img}&nbsp;{c_html}</p></td>'
+                )
+            else:
+                chip_cells.append(
+                    f'<td valign="middle" style="padding:3px 12px">'
+                    f'<p dir="{c_dir}" style="margin:0; text-align:center">&nbsp;{c_html}&nbsp;</p></td>'
+                )
+        if rtl_mode:
+            chip_cells.reverse()
+        inner_chips = '<table cellspacing="0" cellpadding="0" style="border-collapse:collapse"><tr>' + ''.join(chip_cells) + '</tr></table>'
+        idx_td = (
+            f'<td width="28" valign="middle" style="border-bottom:{b_bot}; padding:6px 4px">'
+            f'<p dir="ltr" style="margin:0; color:#123d6d; font-weight:bold; text-align:{"right" if rtl_mode else "left"}"><b>{num_txt}</b></p></td>'
+        )
+        body_td = (
+            f'<td valign="middle" align="{"right" if rtl_mode else "left"}" style="border-bottom:{b_bot}; padding:5px 6px">'
+            f'{inner_chips}</td>'
+        )
+        parts.append('<tr>' + (f'{body_td}{idx_td}' if rtl_mode else f'{idx_td}{body_td}') + '</tr>')
+    parts.append('</table>')
+    return ''.join(parts)
+
+
+@lru_cache(maxsize=8)
+def _ordering_box_png(width=30, height=24):
+    scale = 4
+    w, h = int(width * scale), int(height * scale)
+    img = QImage(w, h, QImage.Format.Format_ARGB32)
+    img.fill(Qt.GlobalColor.transparent)
+    p = QPainter(img)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    stroke = 1.3 * scale
+    inset = stroke / 2 + 1.0
+    p.setPen(QPen(QColor('#1a3552'), stroke))
+    p.setBrush(QColor('#ffffff'))
+    p.drawRoundedRect(QRectF(inset, inset, w - inset * 2, h - inset * 2), 2.5 * scale, 2.5 * scale)
+    p.end()
+    return img
+
+
+def ordering_html(question, content_width, answers, resources):
+    """Render Ordering / Sorting items as number boxes, sequence slots, or a 2-column sort table."""
+    mode = str(question.get('order_mode') or 'boxes')
+    if mode not in ('boxes', 'sequence', 'sort_two'):
+        mode = 'boxes'
+    raw_items = [str(x).strip() for x in (question.get('order_items') or []) if str(x).strip()]
+    if not raw_items:
+        return ''
+    rtl_mode = sum(1 for x in raw_items if direction(x) == 'rtl') > len(raw_items) / 2
+
+    if mode == 'sort_two':
+        parts = [_word_bank_box_html(raw_items, None, resources, title_override=('الفاظ / اشیاء' if rtl_mode else 'Items to Sort'))]
+        col_a = str(question.get('sort_col_a') or '').strip() or ('گروپ الف' if rtl_mode else 'Category A')
+        col_b = str(question.get('sort_col_b') or '').strip() or ('گروپ ب' if rtl_mode else 'Category B')
+        row_count = max(3, math.ceil(len(raw_items) / 2))
+        a_dir, b_dir = direction(col_a), direction(col_b)
+        parts.append(
+            '<table width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse; margin-top:4px; margin-bottom:6px">'
+            '<tr>'
+        )
+        hdr_a = (
+            f'<td width="50%" bgcolor="#e7eef6" style="border:1px solid #8ba0b1; border-bottom:2px solid #5b7a96; padding:6px 8px">'
+            f'<p dir="{a_dir}" style="margin:0; color:#123d6d; font-weight:bold; text-align:center"><b>{_scale_urdu_runs(esc(col_a), URDU_BODY_PT)}</b></p></td>'
+        )
+        hdr_b = (
+            f'<td width="50%" bgcolor="#e7eef6" style="border:1px solid #8ba0b1; border-bottom:2px solid #5b7a96; padding:6px 8px">'
+            f'<p dir="{b_dir}" style="margin:0; color:#123d6d; font-weight:bold; text-align:center"><b>{_scale_urdu_runs(esc(col_b), URDU_BODY_PT)}</b></p></td>'
+        )
+        parts.append((hdr_b + hdr_a) if rtl_mode else (hdr_a + hdr_b))
+        parts.append('</tr>')
+        if answers:
+            for r in range(row_count):
+                bg = ' bgcolor="#f9fbfd"' if r % 2 == 1 else ''
+                parts.append(
+                    f'<tr><td height="32"{bg} style="border:1px solid #96a8b7; padding:6px 8px">&nbsp;</td>'
+                    f'<td height="32"{bg} style="border:1px solid #96a8b7; padding:6px 8px">&nbsp;</td></tr>'
+                )
+        parts.append('</table>')
+        return ''.join(parts)
+
+    if mode == 'sequence':
+        parts = [_word_bank_box_html(raw_items, None, resources, title_override=('ترتیب دیں' if rtl_mode else 'Put in Order'))]
+        if answers:
+            cols = min(len(raw_items), 4)
+            col_widths = _equal_col_widths(cols)
+            parts.append('<table width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse; margin-top:4px; margin-bottom:6px">')
+            for start in range(0, len(raw_items), cols):
+                chunk = raw_items[start:start + cols]
+                cells = []
+                for offset in range(len(chunk)):
+                    num = start + offset + 1
+                    pct = col_widths[offset]
+                    cells.append(
+                        f'<td width="{pct:g}%" style="padding:6px 6px">'
+                        f'<p dir="ltr" style="margin:0; color:#123d6d; font-weight:bold"><b>{num}.</b> '
+                        '<span style="color:#4a6073"><u>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</u></span></p></td>'
+                    )
+                for fill in range(len(chunk), cols):
+                    cells.append(f'<td width="{col_widths[fill]:g}%">&nbsp;</td>')
+                if rtl_mode:
+                    cells.reverse()
+                parts.append('<tr>' + ''.join(cells) + '</tr>')
+            parts.append('</table>')
+        return ''.join(parts)
+
+    # Default 'boxes' mode: each item with a crisp vector numbering box beside it.
+    box_src = _ensure_ui_badge('order-box-30x24', _ordering_box_png(30, 24), resources)
+    parts = ['<table width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse; margin-top:4px; margin-bottom:6px">']
+    for idx, item in enumerate(raw_items, 1):
+        i_dir = direction(item)
+        css_align = _qt_text_align('right' if rtl_mode else 'left', i_dir)
+        b_bot = '1px solid #d5e0e8' if idx < len(raw_items) else '1px solid #96a8b7'
+        b_top = 'border-top:1px solid #96a8b7; ' if idx == 1 else ''
+        box_td = (
+            f'<td width="46" valign="middle" align="center" style="{b_top}border-bottom:{b_bot}; padding:5px 4px">'
+            f'<p style="margin:0; text-align:center"><img src="{box_src}" alt="[ ]" width="30" height="24"></p></td>'
+        )
+        txt_td = (
+            f'<td valign="middle" style="{b_top}border-bottom:{b_bot}; padding:6px 8px">'
+            f'<p dir="{i_dir}" style="margin:0; text-align:{css_align}">{_scale_urdu_runs(render_inline_latex(esc(item), resources), URDU_BODY_PT)}</p></td>'
+        )
+        parts.append('<tr>' + (f'{txt_td}{box_td}' if rtl_mode else f'{box_td}{txt_td}') + '</tr>')
+    parts.append('</table>')
+    return ''.join(parts)
+
+
+@lru_cache(maxsize=64)
+def tracing_row_png(text, style='Four-line English', repeats=4, logical_w=680):
+    """Draw a razor-sharp 3x tracing strip with faint guide letters inside ruled lines."""
+    scale = 3
+    logical_h = 76 if style == 'Four-line English' else 40
+    width = int(logical_w * scale)
+    height = int(logical_h * scale)
+    image = QImage(width, height, QImage.Format.Format_ARGB32)
+    image.fill(Qt.GlobalColor.transparent)
+    p = QPainter(image)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+
+    if style == 'Four-line English':
+        for index, ly in enumerate((6, 27, 48, 69)):
+            y = ly * scale
+            pen = QPen(
+                QColor('#46647a') if index in (0, 3) else QColor('#9ab0be'),
+                (1.15 if index in (0, 3) else 0.7) * scale,
+            )
+            if index == 1:
+                pen.setStyle(Qt.PenStyle.CustomDashLine)
+                pen.setDashPattern([6, 4])
+            p.setPen(pen)
+            p.drawLine(0, y, width, y)
+    else:
+        pen = QPen(QColor('#647483'), 0.9 * scale)
+        p.setPen(pen)
+        y = height - 6 * scale
+        p.drawLine(0, y, width, y)
+
+    sample = str(text or '').strip()
+    if sample:
+        repeats = max(1, min(8, int(repeats or 1)))
+        is_urdu = any('\u0600' <= ch <= '\u08ff' for ch in sample)
+        font = QFont(register_urdu_font() if is_urdu else 'Liberation Sans')
+        if not is_urdu:
+            font.setFamilies(['Liberation Sans', 'Noto Sans', 'DejaVu Sans', 'Arial'])
+        font_px = round((34 if style == 'Four-line English' else 24) * scale * (0.95 if not is_urdu else 1.0))
+        font.setPixelSize(max(12, font_px))
+        slot_w = width / repeats
+        avail_w = max(24 * scale, slot_w - 10 * scale)
+        adv = QFontMetrics(font).horizontalAdvance(sample)
+        if adv > avail_w and adv > 0:
+            font_px = max(12 * scale, int(font_px * (avail_w / adv)))
+            font.setPixelSize(font_px)
+        p.setFont(font)
+        # First copy slightly darker as a clear model (rightmost for Urdu RTL, leftmost for LTR);
+        # subsequent copies light grey for tracing.
+        top_y = (8 if style == 'Four-line English' else 2) * scale
+        box_h = (44 if style == 'Four-line English' else 32) * scale
+        for i in range(repeats):
+            slot_idx = (repeats - 1 - i) if is_urdu else i
+            p.setPen(QColor('#6b7f91') if i == 0 else QColor('#c3cfd9'))
+            slot = QRectF(slot_idx * slot_w + 4 * scale, top_y, slot_w - 8 * scale, box_h)
+            align = Qt.AlignmentFlag.AlignRight if is_urdu else Qt.AlignmentFlag.AlignLeft
+            p.drawText(slot, int(align | Qt.AlignmentFlag.AlignBottom), sample)
+    p.end()
+    return image
+
+
+def tracing_html(question, content_width, resources):
+    """Render traceable handwriting practice rows."""
+    raw_items = [str(x).strip() for x in (question.get('trace_items') or []) if str(x).strip()]
+    if not raw_items:
+        return ''
+    style = str(question.get('trace_style') or 'Four-line English')
+    if style not in ('Four-line English', 'Lines'):
+        style = 'Four-line English'
+    try:
+        repeats = max(1, min(8, int(question.get('trace_repeats') or 4)))
+    except (TypeError, ValueError):
+        repeats = 4
+    logical_h = 76 if style == 'Four-line English' else 40
+    parts = []
+    for item in raw_items:
+        img = tracing_row_png(item, style=style, repeats=repeats, logical_w=max(240, int(content_width)))
+        name = f'trace-{len(resources)}'
+        resources.append((name, img))
+        parts.append(f'<p style="margin:3px 0"><img src="{name}" alt="{esc(item)}" width="{int(content_width)}" height="{logical_h}"></p>')
+    return ''.join(parts)
+
+
+def draw_colour_html(question, content_width, resources):
+    """Render 1–4 framed drawing/colouring boxes with configurable size and optional labels."""
+    size_map = {'small': 90, 'medium': 140, 'large': 210, 'full': 280}
+    box_h = size_map.get(str(question.get('draw_size') or 'medium'), 140)
+    try:
+        count = max(1, min(4, int(question.get('draw_boxes') or 1)))
+    except (TypeError, ValueError):
+        count = 1
+    labels = [str(x).strip() for x in (question.get('draw_labels') or [])]
+    nonempty_labels = [lbl for lbl in labels if lbl]
+    rtl_mode = (
+        sum(1 for lbl in nonempty_labels if direction(lbl) == 'rtl') > len(nonempty_labels) / 2
+        if nonempty_labels
+        else direction(str(question.get('text') or '')) == 'rtl'
+    )
+    col_widths = _equal_col_widths(count)
+    cells = []
+    for idx in range(count):
+        pct = col_widths[idx]
+        lbl = labels[idx] if idx < len(labels) else ''
+        lbl_html = ''
+        if lbl:
+            l_dir = direction(lbl)
+            lbl_html = (
+                f'<p dir="{l_dir}" style="margin:0 0 4px; color:#123d6d; font-size:{CAPTION_PT:g}pt; font-weight:bold; text-align:center">'
+                f'<b>{_scale_urdu_runs(esc(lbl), URDU_CAPTION_PT)}</b></p>'
+            )
+        # Use spacer lines matching target box height so Qt holds vertical size reliably in PDF.
+        spacer_lines = max(2, round(box_h / 18))
+        spacer = '<br>'.join('&nbsp;' for _ in range(spacer_lines))
+        cells.append(
+            f'<td width="{pct:g}%" valign="top" style="border:1.5px solid #5f768a; background:#ffffff; padding:6px 8px">'
+            f'{lbl_html}'
+            f'<table width="100%" cellspacing="0" cellpadding="0"><tr><td height="{box_h}" valign="middle">{spacer}</td></tr></table>'
+            '</td>'
+        )
+    if rtl_mode:
+        cells.reverse()
+    parts = ['<table width="100%" cellspacing="6" cellpadding="0" style="border-collapse:separate; margin-top:4px; margin-bottom:6px"><tr>']
+    parts.extend(cells)
+    parts.append('</tr></table>')
+    return ''.join(parts)
+
+
+COUNTING_SYMBOLS = ('circle', 'star', 'heart', 'square', 'triangle', 'diamond', 'apple')
+
+
+def _draw_counting_shape(painter, symbol, cx, cy, r):
+    painter.save()
+    colors = {
+        'circle': ('#2f6fa7', '#123d6d'),
+        'star': ('#f0c43d', '#9e7811'),
+        'heart': ('#d95f6f', '#8c2635'),
+        'square': ('#3d9b8f', '#195e55'),
+        'triangle': ('#e58f48', '#8f4d18'),
+        'diamond': ('#6e78c9', '#31397d'),
+        'apple': ('#d64f4f', '#7e2222'),
+    }
+    fill_hex, stroke_hex = colors.get(symbol, ('#2f6fa7', '#123d6d'))
+    painter.setBrush(QBrush(QColor(fill_hex)))
+    painter.setPen(QPen(QColor(stroke_hex), max(1.5, r * 0.14)))
+    if symbol == 'circle':
+        painter.drawEllipse(QRectF(cx - r, cy - r, r * 2, r * 2))
+    elif symbol == 'square':
+        s = r * 1.72
+        painter.drawRoundedRect(QRectF(cx - s / 2, cy - s / 2, s, s), r * 0.2, r * 0.2)
+    elif symbol == 'triangle':
+        poly = QPolygonF([
+            QPointF(cx, cy - r * 1.05),
+            QPointF(cx + r * 1.05, cy + r * 0.85),
+            QPointF(cx - r * 1.05, cy + r * 0.85),
+        ])
+        painter.drawPolygon(poly)
+    elif symbol == 'diamond':
+        poly = QPolygonF([
+            QPointF(cx, cy - r * 1.05),
+            QPointF(cx + r * 0.9, cy),
+            QPointF(cx, cy + r * 1.05),
+            QPointF(cx - r * 0.9, cy),
+        ])
+        painter.drawPolygon(poly)
+    elif symbol == 'star':
+        pts = []
+        for i in range(10):
+            angle = math.radians(i * 36 - 90)
+            rad = r * 1.1 if i % 2 == 0 else r * 0.48
+            pts.append(QPointF(cx + rad * math.cos(angle), cy + rad * math.sin(angle)))
+        painter.drawPolygon(QPolygonF(pts))
+    elif symbol == 'heart':
+        path = QPainterPath()
+        path.moveTo(cx, cy + r * 0.9)
+        path.cubicTo(cx - r * 1.35, cy + r * 0.05, cx - r * 1.1, cy - r * 1.05, cx, cy - r * 0.3)
+        path.cubicTo(cx + r * 1.1, cy - r * 1.05, cx + r * 1.35, cy + r * 0.05, cx, cy + r * 0.9)
+        painter.drawPath(path)
+    elif symbol == 'apple':
+        painter.drawEllipse(QRectF(cx - r * 0.92, cy - r * 0.65, r * 1.84, r * 1.6))
+        painter.setPen(QPen(QColor('#4d331d'), max(2.0, r * 0.16), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        painter.drawLine(QPointF(cx, cy - r * 0.65), QPointF(cx + r * 0.15, cy - r * 1.08))
+        painter.setBrush(QBrush(QColor('#3c9956')))
+        painter.setPen(QPen(QColor('#1e5c2f'), max(1.0, r * 0.08)))
+        leaf = QPolygonF([
+            QPointF(cx + r * 0.1, cy - r * 0.85),
+            QPointF(cx + r * 0.65, cy - r * 1.05),
+            QPointF(cx + r * 0.42, cy - r * 0.62),
+        ])
+        painter.drawPolygon(leaf)
+    painter.restore()
+
+
+@lru_cache(maxsize=64)
+def counting_symbols_png(symbol, count, max_w=460):
+    """Render a crisp 3x grid of countable shapes."""
+    count = max(1, min(20, int(count or 1)))
+    per_row = min(count, 10)
+    rows = math.ceil(count / per_row)
+    cell = 38
+    logical_w = max(80, min(max_w, per_row * cell + 16))
+    logical_h = rows * cell + 10
+    scale = 3
+    img = QImage(int(logical_w * scale), int(logical_h * scale), QImage.Format.Format_ARGB32)
+    img.fill(Qt.GlobalColor.transparent)
+    p = QPainter(img)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    for i in range(count):
+        r, c = divmod(i, per_row)
+        cx = (8 + c * cell + cell / 2) * scale
+        cy = (5 + r * cell + cell / 2) * scale
+        _draw_counting_shape(p, symbol, cx, cy, 12.5 * scale)
+    p.end()
+    return img
+
+
+@lru_cache(maxsize=32)
+def counting_symbol_icon(symbol, size=22):
+    """Render a single counting shape icon for UI selectors."""
+    side = max(16, int(size))
+    img = QImage(side * 2, side * 2, QImage.Format.Format_ARGB32)
+    img.fill(Qt.GlobalColor.transparent)
+    p = QPainter(img)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    _draw_counting_shape(p, symbol, side, side, side * 0.72)
+    p.end()
+    return img
+
+
+def counting_html(question, content_width, resources):
+    """Render printable counting rows with crisp vector shapes and an answer box."""
+    raw_items = [item for item in (question.get('count_items') or []) if isinstance(item, dict)]
+    if not raw_items:
+        return ''
+    labels_nonempty = [str(item.get('label') or '').strip() for item in raw_items if str(item.get('label') or '').strip()]
+    rtl_mode = (
+        sum(1 for l in labels_nonempty if direction(l) == 'rtl') > len(labels_nonempty) / 2
+        if labels_nonempty
+        else direction(str(question.get('text') or '')) == 'rtl'
+    )
+    box_src = _ensure_ui_badge('order-box-46x32', _ordering_box_png(46, 32), resources)
+    parts = ['<table width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse; margin-top:4px; margin-bottom:6px">']
+    for idx, item in enumerate(raw_items, 1):
+        symbol = str(item.get('symbol') or 'circle')
+        if symbol not in COUNTING_SYMBOLS:
+            symbol = 'circle'
+        try:
+            count = max(1, min(20, int(item.get('count') or 1)))
+        except (TypeError, ValueError):
+            count = 1
+        label = str(item.get('label') or '').strip()
+        img = counting_symbols_png(symbol, count, max_w=max(260, int(content_width * 0.72)))
+        per_row = min(count, 10)
+        rows = math.ceil(count / per_row)
+        logical_w = max(80, min(int(content_width * 0.72), per_row * 38 + 16))
+        logical_h = rows * 38 + 10
+        name = f'count-{len(resources)}'
+        resources.append((name, img))
+        b_bot = '1px solid #d5e0e8' if idx < len(raw_items) else '1px solid #96a8b7'
+        b_top = 'border-top:1px solid #96a8b7; ' if idx == 1 else ''
+        bg = ' bgcolor="#f9fbfd"' if idx % 2 == 0 else ''
+        lbl_html = ''
+        if label:
+            l_dir = direction(label)
+            l_align = _qt_text_align('right' if rtl_mode else 'left', l_dir)
+            lbl_html = f'<p dir="{l_dir}" style="margin:2px 0 0; font-size:{CAPTION_PT:g}pt; color:#4b6073; text-align:{l_align}">{_scale_urdu_runs(esc(label), URDU_CAPTION_PT)}</p>'
+        num_txt = _bidi_ltr_badge(f'{idx}.') if rtl_mode else f'{idx}.'
+        idx_td = (
+            f'<td width="28" valign="middle"{bg} style="{b_top}border-bottom:{b_bot}; padding:6px 4px 6px 8px">'
+            f'<p dir="ltr" style="margin:0; color:#123d6d; font-weight:bold; text-align:{"right" if rtl_mode else "left"}"><b>{num_txt}</b></p></td>'
+        )
+        shapes_align = 'right' if rtl_mode else 'left'
+        shapes_td = (
+            f'<td valign="middle" align="{shapes_align}"{bg} style="{b_top}border-bottom:{b_bot}; padding:6px 8px">'
+            f'<p style="margin:0; text-align:{shapes_align}"><img src="{name}" alt="{count} {symbol}" width="{logical_w}" height="{logical_h}"></p>{lbl_html}</td>'
+        )
+        eq_cell = '<td valign="middle" style="padding:0 6px"><p style="margin:0; font-size:13pt; font-weight:bold; color:#123d6d"><b>=</b></p></td>'
+        box_cell = f'<td valign="middle" align="center"><p style="margin:0"><img src="{box_src}" alt="[ ]" width="46" height="32"></p></td>'
+        ans_inner = f'{box_cell}{eq_cell}' if rtl_mode else f'{eq_cell}{box_cell}'
+        ans_td = (
+            f'<td width="110" valign="middle" align="center"{bg} style="{b_top}border-bottom:{b_bot}; padding:6px 8px">'
+            f'<table cellspacing="0" cellpadding="0" style="border-collapse:collapse"><tr>{ans_inner}</tr></table></td>'
+        )
+        row_html = f'{ans_td}{shapes_td}{idx_td}' if rtl_mode else f'{idx_td}{shapes_td}{ans_td}'
+        parts.append(f'<tr>{row_html}</tr>')
+    parts.append('</table>')
+    return ''.join(parts)
+
+
+def picture_choice_html(question, content_width, resources, rtl=None, max_cols=None):
+    """Render per-option image cards with circular (A)(B)(C)(D) badges and optional captions."""
+    pic_opts = [item for item in (question.get('picture_options') or []) if isinstance(item, dict) and (item.get('image') or str(item.get('label') or '').strip())]
+    if not pic_opts:
+        return ''
+    count = len(pic_opts)
+    try:
+        requested = int(max_cols if max_cols is not None else (question.get('mcq_columns') or 0))
+    except (TypeError, ValueError):
+        requested = 0
+    if requested in (1, 2, 3, 4):
+        cols = min(count, requested) if count > 0 else 1
+    else:
+        cols = min(4, max(2, count)) if count > 1 else 1
+    col_widths = _equal_col_widths(cols)
+    inner_w = max(80, int(content_width / cols) - 24)
+    media_h = 112 if cols == 1 else (96 if cols <= 3 else 82)
+    badge_size = 18
+    if rtl is None:
+        rtl_mode = direction(str(question.get('text') or '')) == 'rtl'
+    else:
+        rtl_mode = bool(rtl)
+
+    parts = ['<table width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse; margin-top:4px; margin-bottom:6px">']
+    for start in range(0, count, cols):
+        chunk = pic_opts[start:start + cols]
+        cells = []
+        for offset, item in enumerate(chunk):
+            idx = start + offset
+            letter = chr(65 + idx) if idx < 26 else str(idx + 1)
+            badge_src = _ensure_choice_badge_resource(letter, resources, logical_size=badge_size)
+            badge_img = f'<img src="{badge_src}" alt="{esc(letter)}" width="{badge_size}" height="{badge_size}">'
+            img_html = '&nbsp;'
+            raw_b64 = item.get('image', '')
+            if raw_b64:
+                try:
+                    img = QImage.fromData(base64.b64decode(raw_b64, validate=True))
+                except (ValueError, TypeError):
+                    img = QImage()
+                if not img.isNull():
+                    sz = img.size()
+                    sz.scale(inner_w, media_h, Qt.AspectRatioMode.KeepAspectRatio)
+                    name = f'pic-opt-{len(resources)}'
+                    resources.append((name, img))
+                    img_html = f'<img src="{name}" width="{max(1, sz.width())}" height="{max(1, sz.height())}">'
+            label = str(item.get('label') or '').strip()
+            lbl_html = ''
+            if label:
+                l_dir = direction(label)
+                lbl_html = f'<p dir="{l_dir}" style="margin:4px 0 0; font-size:{CAPTION_PT:g}pt; text-align:center">{_scale_urdu_runs(esc(label), URDU_CAPTION_PT)}</p>'
+            pct = col_widths[offset]
+            cells.append(
+                f'<td width="{pct:g}%" valign="top" align="center" style="border:1px solid #c3d0da; padding:6px 6px">'
+                f'<p style="margin:0 0 4px; text-align:{"right" if rtl_mode else "left"}">{badge_img}</p>'
+                f'<table width="100%" cellspacing="0" cellpadding="0"><tr>'
+                f'<td height="{media_h + 2}" valign="middle" align="center">{img_html}</td></tr></table>'
+                f'{lbl_html}</td>'
+            )
+        for fill in range(len(chunk), cols):
+            cells.append(f'<td width="{col_widths[fill]:g}%" style="border:0; padding:6px">&nbsp;</td>')
+        if rtl_mode:
+            cells.reverse()
+        parts.append('<tr>' + ''.join(cells) + '</tr>')
+    parts.append('</table>')
+    return ''.join(parts)
+
+
+def exam_total_marks(exam):
+    """Return total marks computed from sections (falling back to per-question / sub-question marks)."""
+    def _question_marks(q):
+        if not isinstance(q, dict):
+            return 0
+        try:
+            q_m = max(0, int(q.get('marks') or 0))
+        except (TypeError, ValueError):
+            q_m = 0
+        if q_m > 0:
+            return q_m
+        sub_total = 0
+        for sub in (q.get('subquestions') or []):
+            if isinstance(sub, dict):
+                try:
+                    sub_total += max(0, int(sub.get('marks') or 0))
+                except (TypeError, ValueError):
+                    pass
+        return sub_total
+
+    def _section_effective_marks(sec):
+        if not isinstance(sec, dict):
+            return 0
+        marks_per_q = int(sec.get('marks_per_q') or 0)
+        attempt_count = int(sec.get('attempt_count') or 0)
+        own = attempt_count * marks_per_q if marks_per_q > 0 and attempt_count > 0 else 0
+        if own == 0:
+            own = sum(_question_marks(q) for q in (sec.get('questions') or []))
+        children = sum(_section_effective_marks(child) for child in (sec.get('sections') or []) if isinstance(child, dict))
+        return own + children
+
+    return sum(_section_effective_marks(sec) for sec in (exam.get('sections') or []) if isinstance(sec, dict))
 
 
 def running_document(exam, part):
@@ -1349,85 +2208,101 @@ def draw_running_document(painter, template, rect, page, pages):
     painter.restore()
 
 
-def make_document(exam, answers=True, content_width=680, portable=False):
+def make_document(exam, answers=True, content_width=680, portable=False, preview_only=False):
     doc = QTextDocument()
     doc.setDefaultFont(_body_font()); doc.setDocumentMargin(0)
-    saved = exam.get('paper_edits', {}).get(body_key(answers))
-    if saved is not None and body_edit_matches_outline(exam, saved):
-        doc.setHtml(saved)
-        return doc
+    if not preview_only:
+        saved = exam.get('paper_edits', {}).get(body_key(answers))
+        if saved is not None and body_edit_matches_outline(exam, saved):
+            doc.setHtml(saved)
+            return doc
     resources = []
     parts = ['<html><body style="color:#17222c">']
-    # The first-page masthead is deliberately part of the body document: it
-    # remains editable in the paper editor, survives saved layouts, and is
-    # rendered identically in the preview and PDF.
-    locked = is_branding_locked()
-    logo_html = ''
-    logo = QImage()
-    if locked:
-        logo = bundled_school_logo()
-    else:
-        logo_data = exam.get('school_logo', '')
-        if logo_data:
-            try:
-                logo = QImage.fromData(base64.b64decode(logo_data, validate=True))
-            except (ValueError, TypeError):
-                logo = QImage()
-    if not logo.isNull():
-        size = logo.size(); size.scale(90, 60, Qt.AspectRatioMode.KeepAspectRatio)
-        resources.append(('school-logo', logo))
-        logo_html = f'<img src="school-logo" width="{size.width()}" height="{size.height()}">'
-    school = FIXED_SCHOOL_NAME if locked else ' '.join(str(exam.get('school') or '').split())
-    title = exam.get('test', '')
-    # Keep the brand wordmark and a campus name distinct. A saved school name
-    # such as "DAR-E-ARQAM SCHOOLS" must not repeat the masthead wordmark.
-    display_school = re.sub(r'^\s*DAR[\s-]*E[\s-]*ARQAM(?:\s+SCHOOLS?)?\s*[,·\-–—]*\s*', '', school, flags=re.IGNORECASE).strip()
-    # Qt's rich-text engine uses Revue automatically on installations where
-    # the school has supplied it; the display fallbacks keep exported PDFs
-    # professional without weakening Urdu support in the document body.
-    revue = f"'{register_brand_font().replace(chr(39), '')}', 'Noto Sans', 'DejaVu Sans'"
-    navy, blue, gold, mist, line = '#123d6d', '#2f6fa7', '#d9ad36', '#f6f8fa', '#8ba0b1'
-    subject, grade = str(exam.get('subject') or '—'), str(exam.get('class') or '—')
-    duration, marks = str(exam.get('time') or '—'), str(exam.get('marks') or '—')
-    code, session = str(exam.get('code') or '').strip(), str(exam.get('session') or '').strip()
-    paper_date, syllabus = str(exam.get('paper_date') or '').strip(), str(exam.get('syllabus') or '').strip()
+    if not preview_only:
+        # The first-page masthead is deliberately part of the body document: it
+        # remains editable in the paper editor, survives saved layouts, and is
+        # rendered identically in the preview and PDF.
+        locked = is_branding_locked()
+        logo_html = ''
+        logo = QImage()
+        if locked:
+            logo = bundled_school_logo()
+        else:
+            logo_data = exam.get('school_logo', '')
+            if logo_data:
+                try:
+                    logo = QImage.fromData(base64.b64decode(logo_data, validate=True))
+                except (ValueError, TypeError):
+                    logo = QImage()
+        if not logo.isNull():
+            size = logo.size(); size.scale(90, 60, Qt.AspectRatioMode.KeepAspectRatio)
+            resources.append(('school-logo', logo))
+            logo_html = f'<img src="school-logo" width="{size.width()}" height="{size.height()}">'
+        school = FIXED_SCHOOL_NAME if locked else ' '.join(str(exam.get('school') or '').split())
+        title = exam.get('test', '')
+        # Keep the brand wordmark and a campus name distinct. A saved school name
+        # such as "DAR-E-ARQAM SCHOOLS" must not repeat the masthead wordmark.
+        display_school = re.sub(r'^\s*DAR[\s-]*E[\s-]*ARQAM(?:\s+SCHOOLS?)?\s*[,·\-–—]*\s*', '', school, flags=re.IGNORECASE).strip()
+        # Qt's rich-text engine uses Revue automatically on installations where
+        # the school has supplied it; the display fallbacks keep exported PDFs
+        # professional without weakening Urdu support in the document body.
+        revue = f"'{register_brand_font().replace(chr(39), '')}', 'Noto Sans', 'DejaVu Sans'"
+        navy, blue, gold, mist, line = '#123d6d', '#2f6fa7', '#d9ad36', '#f6f8fa', '#8ba0b1'
+        subject, grade = str(exam.get('subject') or '—'), str(exam.get('class') or '—')
+        duration, marks = str(exam.get('time') or '—'), str(exam.get('marks') or '—')
+        code, session = str(exam.get('code') or '').strip(), str(exam.get('session') or '').strip()
+        paper_date, syllabus = str(exam.get('paper_date') or '').strip(), str(exam.get('syllabus') or '').strip()
 
-    # Formal school letterhead, intentionally modelled as one compact
-    # examination record rather than separate "dashboard" cards. It prints
-    # cleanly in grayscale and remains legible on lower-quality printers.
-    parts.append('<table width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse"><tr>')
-    if logo_html:
-        parts.append(f'<td width="72" valign="middle" align="center">{logo_html}</td>')
-    else:
-        parts.append(f'<td width="72" valign="middle" align="center"><p style="color:{navy}; font-family:{revue}; font-size:15pt; font-weight:bold; margin:0">DA</p></td>')
-    parts.append('<td valign="middle">')
-    parts.append(f'<p style="color:{navy}; font-family:{revue}; font-size:16pt; font-weight:bold; letter-spacing:1px; margin:0">DAR-E-ARQAM</p>')
-    if display_school:
-        parts.append(f'<p dir="{direction(display_school)}" style="color:#273c4d; font-size:9pt; font-weight:bold; letter-spacing:1px; margin:1px 0 0">{esc(display_school)}</p>')
-    parts.append('</td>')
-    parts.append(f'<td width="145" align="right" valign="middle">')
-    if code:
-        parts.append(f'<p style="color:{blue}; font-size:7pt; font-weight:bold; letter-spacing:1px; margin:0">PAPER CODE · {esc(code)}</p>')
-    if session:
-        parts.append(f'<p style="color:{gold}; font-size:7pt; font-weight:bold; letter-spacing:1px; margin:2px 0 0">{esc(session)}</p>')
-    if not code and not session:
-        parts.append(f'<p style="color:{blue}; font-size:7pt; font-weight:bold; letter-spacing:1px; margin:0">EXAMINATION PAPER</p>')
-    parts.append('</td>')
-    parts.append(f'</tr></table><p style="border-bottom:2px solid {navy}; margin:2px 0 3px"></p>')
-    parts.append(f'<table width="100%" cellspacing="0" cellpadding="3" style="border-collapse:collapse; border:1px solid {line}" bgcolor="{mist}">')
-    parts.append('<tr>')
-    parts.append(f'<td width="30%" valign="top"><p style="font-size:8pt; margin:0"><b>Subject:</b> {esc(subject)}</p><p style="font-size:8pt; margin:2px 0 0"><b>Duration:</b> {esc(duration)}</p></td>')
-    parts.append(f'<td width="40%" valign="middle" align="center" style="border-left:1px solid {line}; border-right:1px solid {line}"><p style="color:#5c7181; font-size:7pt; font-weight:bold; letter-spacing:1px; margin:0">TEST TITLE</p><p style="color:{navy}; font-size:11pt; font-weight:bold; margin:2px 0 0">{esc(title or "QUESTION PAPER")}</p>')
-    if paper_date or syllabus:
-        details = '  •  '.join(filter(None, (f'Paper date: {paper_date}' if paper_date else '', f'Syllabus: {syllabus}' if syllabus else '')))
-        parts.append(f'<p style="color:#5c7181; font-size:7pt; margin:2px 0 0">{esc(details)}</p>')
-    parts.append('</td>')
-    parts.append(f'<td width="30%" valign="top" align="right"><p style="font-size:8pt; margin:0"><b>Class:</b> {esc(grade)}</p><p style="font-size:8pt; margin:2px 0 0"><b>Total Marks:</b> {esc(marks)}</p></td>')
-    parts.append(f'</tr><tr><td colspan="3" style="border-top:1px solid {line}"><table width="100%" cellspacing="0" cellpadding="0"><tr>')
-    for width, label, value in ((48, 'Name', '________________________________'), (27, 'Roll no.', '____________'), (25, 'Date', '____________')):
-        parts.append(f'<td width="{width}%"><p style="font-size:8pt; margin:2px 0"><b>{label}:</b> {value}</p></td>')
-    parts.append('</tr></table></td></tr></table><p style="margin:4px 0 2px"></p>')
+        # Formal school letterhead, intentionally modelled as one compact
+        # examination record rather than separate "dashboard" cards. It prints
+        # cleanly in grayscale and remains legible on lower-quality printers.
+        parts.append('<table width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse"><tr>')
+        if logo_html:
+            parts.append(f'<td width="72" valign="middle" align="center">{logo_html}</td>')
+        else:
+            parts.append(f'<td width="72" valign="middle" align="center"><p style="color:{navy}; font-family:{revue}; font-size:15pt; font-weight:bold; margin:0">DA</p></td>')
+        parts.append('<td valign="middle">')
+        parts.append(f'<p style="color:{navy}; font-family:{revue}; font-size:16pt; font-weight:bold; letter-spacing:1px; margin:0">DAR-E-ARQAM</p>')
+        if display_school:
+            parts.append(f'<p dir="{direction(display_school)}" style="color:#273c4d; font-size:9pt; font-weight:bold; letter-spacing:1px; margin:1px 0 0">{esc(display_school)}</p>')
+        parts.append('</td>')
+        parts.append(f'<td width="145" align="right" valign="middle">')
+        if code:
+            parts.append(f'<p style="color:{blue}; font-size:7pt; font-weight:bold; letter-spacing:1px; margin:0">PAPER CODE · {esc(code)}</p>')
+        if session:
+            parts.append(f'<p style="color:{gold}; font-size:7pt; font-weight:bold; letter-spacing:1px; margin:2px 0 0">{esc(session)}</p>')
+        if not code and not session:
+            parts.append(f'<p style="color:{blue}; font-size:7pt; font-weight:bold; letter-spacing:1px; margin:0">EXAMINATION PAPER</p>')
+        parts.append('</td>')
+        parts.append(f'</tr></table><p style="border-bottom:2px solid {navy}; margin:2px 0 3px"></p>')
+        parts.append(f'<table width="100%" cellspacing="0" cellpadding="3" style="border-collapse:collapse; border:1px solid {line}" bgcolor="{mist}">')
+        parts.append('<tr>')
+        parts.append(f'<td width="30%" valign="top"><p style="font-size:8pt; margin:0"><b>Subject:</b> {esc(subject)}</p><p style="font-size:8pt; margin:2px 0 0"><b>Duration:</b> {esc(duration)}</p></td>')
+        parts.append(f'<td width="40%" valign="middle" align="center" style="border-left:1px solid {line}; border-right:1px solid {line}"><p style="color:#5c7181; font-size:7pt; font-weight:bold; letter-spacing:1px; margin:0">TEST TITLE</p><p style="color:{navy}; font-size:11pt; font-weight:bold; margin:2px 0 0">{esc(title or "QUESTION PAPER")}</p>')
+        if paper_date or syllabus:
+            details = '  •  '.join(filter(None, (f'Paper date: {paper_date}' if paper_date else '', f'Syllabus: {syllabus}' if syllabus else '')))
+            parts.append(f'<p style="color:#5c7181; font-size:7pt; margin:2px 0 0">{esc(details)}</p>')
+        parts.append('</td>')
+        parts.append(f'<td width="30%" valign="top" align="right"><p style="font-size:8pt; margin:0"><b>Class:</b> {esc(grade)}</p><p style="font-size:8pt; margin:2px 0 0"><b>Total Marks:</b> {esc(marks)}</p></td>')
+        parts.append(f'</tr><tr><td colspan="3" style="border-top:1px solid {line}"><table width="100%" cellspacing="0" cellpadding="0"><tr>')
+        for width, label, value in ((48, 'Name', '________________________________'), (27, 'Roll no.', '____________'), (25, 'Date', '____________')):
+            parts.append(f'<td width="{width}%"><p style="font-size:8pt; margin:2px 0"><b>{label}:</b> {value}</p></td>')
+        parts.append('</tr></table></td></tr></table><p style="margin:4px 0 2px"></p>')
+        instructions = str(exam.get('instructions') or '').strip()
+        if instructions:
+            inst_dir = direction(instructions)
+            inst_align = _qt_text_align('right' if inst_dir == 'rtl' else 'left', inst_dir)
+            inst_label = 'ہدایات:' if inst_dir == 'rtl' else 'Instructions:'
+            inst_border = 'border-right:3px solid #123d6d; border-top:1px solid #cbd7e2; border-bottom:1px solid #cbd7e2; border-left:1px solid #cbd7e2' if inst_dir == 'rtl' else 'border-left:3px solid #123d6d; border-top:1px solid #cbd7e2; border-bottom:1px solid #cbd7e2; border-right:1px solid #cbd7e2'
+            inst_body = _scale_urdu_runs(esc(instructions), URDU_CAPTION_PT)
+            parts.append(
+                f'<table width="100%" cellspacing="0" cellpadding="0" bgcolor="#f8fafc" style="border-collapse:collapse; margin-top:2px; margin-bottom:6px">'
+                f'<tr><td dir="{inst_dir}" style="{inst_border}; padding:5px 10px">'
+                f'<p dir="{inst_dir}" style="margin:0; font-size:{CAPTION_PT:g}pt; color:#273c4d; text-align:{inst_align}">'
+                f'<b style="color:#123d6d">{_scale_urdu_runs(esc(inst_label), URDU_CAPTION_PT)}</b> {inst_body}</p></td></tr></table>'
+            )
     rendered_sections = [0]
+    running_q_number = [0]
 
     def append_section(section, path):
         if not isinstance(section, dict):
@@ -1435,6 +2310,9 @@ def make_document(exam, answers=True, content_width=680, portable=False):
         depth = len(path) - 1
         is_first = rendered_sections[0] == 0
         rendered_sections[0] += 1
+        continue_num = bool(section.get('continue_numbering', False))
+        if not continue_num:
+            running_q_number[0] = 0
 
         title = str(section.get('name') or '')
         title_dir = direction(title)
@@ -1541,16 +2419,66 @@ def make_document(exam, answers=True, content_width=680, portable=False):
                 parts.append(
                     f'<table width="100%" cellspacing="0" cellpadding="0" style="{page_break}border-collapse:collapse; margin-top:{top_margin}px; margin-bottom:5px"><tr>{row_cells}</tr></table>'
                 )
-            else:
+            elif not (preview_only and not title and not desc and not marks_text):
                 parts.append(
                     f'<p dir="{title_dir}" style="{page_break}font-size:{title_size}; color:{title_color}; font-weight:bold; margin-top:{top_margin}px; margin-bottom:4px; text-align:{title_align}">{title_markup}</p>'
                 )
 
+        fallbacks = {
+            'Fill in the blanks': 'Fill in the blanks:',
+            'True / False': 'Write True or False:',
+            'Match Columns': 'Match Column A with Column B:',
+            'Circle / tick': 'Circle or tick the correct option:',
+            'Ordering / sorting': 'Arrange or sort the items below:',
+            'Tracing / handwriting': 'Trace and write neatly:',
+            'Draw / colour': 'Draw and colour in the box below:',
+            'Counting': 'Count the objects and write the number:',
+        }
+
         for index, q in enumerate(section.get('questions', []), 1):
             question_id = section_anchor_id(path, index)
-            typ = q.get('type', '')
-            fallback = 'Read the passage and answer the questions below:' if typ == 'Comprehension passage' else ''
-            parts.append(question_markup(q, index, question_id, fallback_text=fallback, resources=resources))
+            raw_typ = q.get('type', '')
+            typ = normalize_question_type(raw_typ)
+            if q.get('page_break_before'):
+                parts.append('<p style="page-break-before:always; margin:0; font-size:1pt">&nbsp;</p>')
+            if q.get('show_or'):
+                or_rtl = direction(str(q.get('text') or '') or title) == 'rtl'
+                or_label = '— یا —' if or_rtl else '— OR —'
+                parts.append(
+                    f'<p dir="{"rtl" if or_rtl else "ltr"}" style="margin:6px 0 2px; color:#52667a; font-size:9pt; font-weight:bold; text-align:center">'
+                    f'<b>{_scale_urdu_runs(esc(or_label), URDU_CAPTION_PT)}</b></p>'
+                )
+            running_q_number[0] += 1
+            display_num = running_q_number[0]
+            if typ == 'Comprehension / Sub-questions':
+                has_passage = bool(str(q.get('passage') or '').strip()) or '<img' in str(q.get('passage_html') or '').lower()
+                fallback = (
+                    'Read the passage and answer the questions below:'
+                    if (has_passage or raw_typ == 'Comprehension passage')
+                    else 'Answer the following parts:'
+                )
+            else:
+                fallback = fallbacks.get(typ, '')
+            q_html = question_markup(q, display_num, question_id, fallback_text=fallback, resources=resources)
+            if typ == 'Fill in the blanks':
+                q_html = _render_blanks_in_html(q_html)
+            try:
+                q_marks = int(q.get('marks') or 0)
+            except (TypeError, ValueError):
+                q_marks = 0
+            if q_marks > 0:
+                q_dir = direction(str(q.get('text') or '') or fallback)
+                m_align = 'left' if q_dir == 'rtl' else 'right'
+                m_badge = f'<p style="margin:9px 0 3px; color:#123d6d; font-size:9pt; font-weight:bold; text-align:{m_align}"><b>[{q_marks}]</b></p>'
+                p_cell = f'<td width="90%" valign="top">{q_html}</td>'
+                m_cell = f'<td width="10%" valign="top" align="{m_align}">{m_badge}</td>'
+                parts.append(
+                    '<table width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse"><tr>'
+                    + (f'{m_cell}{p_cell}' if q_dir == 'rtl' else f'{p_cell}{m_cell}')
+                    + '</tr></table>'
+                )
+            else:
+                parts.append(q_html)
             # Legacy papers stored formulae separately. New papers have them
             # in text_html and must not be duplicated below the question.
             if q.get('equation') and 'Equation:' not in q.get('text_html', ''):
@@ -1576,26 +2504,54 @@ def make_document(exam, answers=True, content_width=680, portable=False):
                         y = max(0., min(1., float(q.get('image_y', 0.)))) * (IMAGE_PLACEMENT_HEIGHT - height)
                         parts.append(f'<p style="margin-top:{y:.0f}px; margin-left:{offset:.0f}px"><img src="{name}" width="{max(1, round(width))}" height="{max(1, round(height))}"></p>')
                 except (ValueError, TypeError): pass
-            if typ in ('MCQ', 'Multiple choice', 'Picture choice'):
-                q_text = str(q.get('text') or '')
-                q_rtl = True if direction(q_text) == 'rtl' else (False if q_text.strip() else None)
-                parts.append(choice_grid(q.get('options', []), doc.defaultFont(), content_width, options_html=q.get('options_html'), resources=resources, rtl=q_rtl))
+            q_text = str(q.get('text') or '')
+            q_rtl = True if direction(q_text) == 'rtl' else (False if q_text.strip() else None)
+            if typ == 'Multiple choice':
+                mcq_mode = str(q.get('mcq_mode') or '').strip().lower()
+                has_text_opts = any(str(o).strip() for o in (q.get('options') or [])) or any(
+                    '<img' in str(h).lower() or _strip_html_tags(h).strip() for h in (q.get('options_html') or [])
+                )
+                use_picture = (
+                    mcq_mode == 'picture'
+                    or (not mcq_mode and raw_typ == 'Picture choice')
+                    or (not mcq_mode and bool(q.get('picture_options')) and not has_text_opts)
+                )
+                if use_picture and q.get('picture_options'):
+                    parts.append(picture_choice_html(q, content_width, resources, rtl=q_rtl, max_cols=q.get('mcq_columns')))
+                else:
+                    parts.append(choice_grid(q.get('options', []), doc.defaultFont(), content_width, options_html=q.get('options_html'), resources=resources, rtl=q_rtl, max_cols=q.get('mcq_columns')))
+            elif typ == 'Fill in the blanks':
+                parts.append(fill_blanks_html(q, content_width, resources))
+            elif typ == 'True / False':
+                parts.append(true_false_html(q, content_width, resources))
+            elif typ == 'Circle / tick':
+                parts.append(circle_tick_html(q, content_width, resources))
+            elif typ == 'Ordering / sorting':
+                parts.append(ordering_html(q, content_width, answers, resources))
+            elif typ == 'Tracing / handwriting':
+                parts.append(tracing_html(q, content_width, resources))
+            elif typ == 'Draw / colour':
+                parts.append(draw_colour_html(q, content_width, resources))
+            elif typ == 'Counting':
+                parts.append(counting_html(q, content_width, resources))
             elif typ == 'Words / Sentences':
                 parts.append(words_sentences_html(q, content_width, answers, resources))
-            elif typ == 'Comprehension passage':
+            elif typ == 'Comprehension / Sub-questions':
                 parts.append(comprehension_html(q, doc.defaultFont(), content_width, answers, resources))
-            elif typ == 'Multi-column activity':
-                parts.append(activity_grid_html(q.get('activity_grid'), resources, content_width=content_width, answers=answers))
+            elif typ == 'Activity / Clocks':
+                grid = q.get('activity_grid')
+                if isinstance(grid, dict) and grid.get('items'):
+                    parts.append(activity_grid_html(grid, resources, content_width=content_width, answers=answers))
+                elif q.get('clock') or raw_typ == 'Clock':
+                    clock = q.get('clock', '')
+                    img = QImage.fromData(clock_png(clock))
+                    name = f'image{len(resources)}'
+                    resources.append((name, img))
+                    parts.append(f'<p style="margin:4px 0"><img src="{name}" alt="Clock: {esc(clock)}" width="150" height="150"></p>')
             elif typ == 'Table':
                 parts.append(table_question_html(q.get('table_data'), content_width, resources))
             elif typ == 'Match Columns':
                 parts.append(match_columns_html(q, content_width, resources))
-            elif typ == 'Clock':
-                clock = q.get('clock', '')
-                img = QImage.fromData(clock_png(clock))
-                name = f'image{len(resources)}'
-                resources.append((name, img))
-                parts.append(f'<p style="margin:4px 0"><img src="{name}" alt="Clock: {esc(clock)}" width="150" height="150"></p>')
             if answers:
                 parts.extend(answer_blocks_html(q.get('answer_style', 'None'), q.get('answer_lines', 3), resources, guide_width=content_width))
 
@@ -1678,18 +2634,31 @@ def keep_questions_together(doc, page_height):
         layout = doc.documentLayout()
         layout.documentSize()
         starts = []
+        seen_tables = set()
         block = doc.begin()
         while block.isValid():
             if block_anchor_prefix(block, 'question-'):
-                starts.append((block, layout.blockBoundingRect(block).top()))
+                enclosing = QTextCursor(block).currentTable()
+                if enclosing is not None:
+                    tkey = enclosing.firstPosition()
+                    if tkey in seen_tables:
+                        block = block.next()
+                        continue
+                    seen_tables.add(tkey)
+                    first_blk = doc.findBlock(enclosing.cellAt(0, 0).firstPosition())
+                    if not first_blk.isValid():
+                        first_blk = block
+                    starts.append((first_blk, enclosing, layout.blockBoundingRect(first_blk).top()))
+                else:
+                    starts.append((block, None, layout.blockBoundingRect(block).top()))
             block = block.next()
         if not starts:
             break
         table_cache = {}
         changed = False
         for i in range(len(starts)):
-            block, y = starts[i]
-            pos = block.position()
+            block, tbl, y = starts[i]
+            pos = tbl.firstPosition() if tbl is not None else block.position()
             if pos in moved_positions:
                 continue
             limit = starts[i + 1][0] if i + 1 < len(starts) else None
@@ -1703,19 +2672,135 @@ def keep_questions_together(doc, page_height):
             end = layout.blockBoundingRect(last).bottom()
             page = int(y // page_height)
             if y % page_height > page_height * .62 and end > (page + 1) * page_height + 5:
-                fmt = block.blockFormat()
-                if not (fmt.pageBreakPolicy() & QTextFormat.PageBreakFlag.PageBreak_AlwaysBefore):
-                    fmt.setPageBreakPolicy(fmt.pageBreakPolicy() | QTextFormat.PageBreakFlag.PageBreak_AlwaysBefore)
-                    cursor = QTextCursor(block)
-                    cursor.setBlockFormat(fmt)
-                    moved_positions.add(pos)
-                    changed = True
-                    break
+                if tbl is not None:
+                    tfmt = tbl.format()
+                    if not (tfmt.pageBreakPolicy() & QTextFormat.PageBreakFlag.PageBreak_AlwaysBefore):
+                        tfmt.setPageBreakPolicy(tfmt.pageBreakPolicy() | QTextFormat.PageBreakFlag.PageBreak_AlwaysBefore)
+                        tbl.setFormat(tfmt)
+                        moved_positions.add(pos)
+                        changed = True
+                        break
+                else:
+                    fmt = block.blockFormat()
+                    if not (fmt.pageBreakPolicy() & QTextFormat.PageBreakFlag.PageBreak_AlwaysBefore):
+                        fmt.setPageBreakPolicy(fmt.pageBreakPolicy() | QTextFormat.PageBreakFlag.PageBreak_AlwaysBefore)
+                        cursor = QTextCursor(block)
+                        cursor.setBlockFormat(fmt)
+                        moved_positions.add(pos)
+                        changed = True
+                        break
         if not changed:
             break
 
 
-def export_pdf(exam, path, answers=True):
+def make_answer_key_document(exam, content_width=680):
+    """Build a clean teacher Answer Key / Marking Guide document."""
+    doc = QTextDocument()
+    doc.setDefaultFont(_body_font())
+    doc.setDocumentMargin(0)
+    navy, line, mist = '#123d6d', '#8ba0b1', '#f6f8fa'
+    title = str(exam.get('test') or 'Untitled test').strip()
+    subject = str(exam.get('subject') or '—').strip()
+    grade = str(exam.get('class') or '—').strip()
+    total_marks = str(exam.get('marks') or exam_total_marks(exam) or '—').strip()
+
+    parts = [
+        '<html><body style="color:#17222c">',
+        f'<table width="100%" cellspacing="0" cellpadding="6" style="border-collapse:collapse; border:1px solid {line}" bgcolor="{mist}">'
+        '<tr>'
+        f'<td width="72%" valign="middle" style="border-left:4px solid {navy}">'
+        f'<p style="color:{navy}; font-size:13pt; font-weight:bold; margin:0"><b>ANSWER KEY / MARKING GUIDE</b></p>'
+        f'<p style="color:#273c4d; font-size:9.5pt; margin:2px 0 0">{esc(title)}  ·  {esc(subject)}  ·  Class: {esc(grade)}</p></td>'
+        f'<td width="28%" valign="middle" align="right">'
+        f'<p style="color:{navy}; font-size:9.5pt; font-weight:bold; margin:0"><b>Total Marks: {esc(total_marks)}</b></p></td>'
+        '</tr></table><p style="margin:6px 0 4px"></p>',
+    ]
+
+    resources = []
+    running_q = 0
+    has_any_key = False
+    for path, section in iter_sections(exam.get('sections', [])):
+        sec_questions = section.get('questions') or []
+        if not sec_questions:
+            continue
+        if not section.get('continue_numbering', False):
+            running_q = 0
+        sec_name = str(section.get('name') or 'Section')
+        sec_dir = direction(sec_name)
+        sec_align = _qt_text_align('right' if sec_dir == 'rtl' else 'left', sec_dir)
+        parts.append(
+            f'<p dir="{sec_dir}" style="font-size:11pt; color:{navy}; font-weight:bold; '
+            f'border-bottom:1px solid #b8c8d6; margin-top:10px; margin-bottom:4px; padding-bottom:2px; text-align:{sec_align}">'
+            f'<b>{_scale_urdu_runs(esc(sec_name), 13)}</b></p>'
+        )
+        parts.append('<table width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse; margin-bottom:4px">')
+        for idx, q in enumerate(sec_questions, 1):
+            running_q += 1
+            prompt = str(q.get('text') or '').replace('\ufffc', '').replace('\n', ' ').strip()
+            if not prompt:
+                prompt = normalize_question_type(q.get('type') or 'Question')
+            short_prompt = (prompt[:90] + '…') if len(prompt) > 90 else prompt
+            key_text = str(q.get('answer_key') or '').strip()
+            if key_text:
+                has_any_key = True
+            marks = int(q.get('marks') or 0)
+            marks_label = f'[{marks}]' if marks > 0 else '—'
+            bg = ' bgcolor="#f9fbfd"' if idx % 2 == 0 else ''
+            sub_has_key = any(
+                isinstance(sub, dict) and str(sub.get('answer_key') or '').strip()
+                for sub in (q.get('subquestions') or [])
+            )
+            if key_text:
+                k_dir = direction(key_text)
+                k_align = _qt_text_align('right' if k_dir == 'rtl' else 'left', k_dir)
+                rendered_key = _scale_urdu_runs(render_inline_latex(esc(key_text), resources), URDU_BODY_PT)
+            else:
+                k_dir = 'ltr'
+                k_align = 'left'
+                placeholder = 'See parts below' if sub_has_key else '(No answer key entered)'
+                rendered_key = f'<span style="color:#8a9aab"><i>{placeholder}</i></span>'
+            parts.append(
+                f'<tr>'
+                f'<td width="8%" valign="top"{bg} style="border:1px solid #cbd7e2; padding:5px 6px"><p style="margin:0; color:{navy}; font-weight:bold"><b>Q.{running_q}</b></p></td>'
+                f'<td width="34%" valign="top"{bg} style="border:1px solid #cbd7e2; padding:5px 6px"><p dir="{direction(short_prompt)}" style="margin:0; font-size:9pt; color:#4b6073">{_scale_urdu_runs(esc(short_prompt), 10.5)}</p></td>'
+                f'<td width="48%" valign="top"{bg} style="border:1px solid #cbd7e2; padding:5px 8px"><p dir="{k_dir}" style="margin:0; text-align:{k_align}">{rendered_key}</p></td>'
+                f'<td width="10%" valign="top" align="center"{bg} style="border:1px solid #cbd7e2; padding:5px 4px"><p style="margin:0; color:{navy}; font-weight:bold"><b>{marks_label}</b></p></td>'
+                f'</tr>'
+            )
+            # Include sub-question answer keys when present
+            for s_idx, sub in enumerate(q.get('subquestions') or []):
+                if not isinstance(sub, dict):
+                    continue
+                sub_key = str(sub.get('answer_key') or '').strip()
+                sub_marks = int(sub.get('marks') or 0)
+                if sub_key or sub_marks > 0:
+                    has_any_key = has_any_key or bool(sub_key)
+                    s_lbl = f'({chr(97 + s_idx)})' if s_idx < 26 else f'({s_idx + 1})'
+                    s_txt = str(sub.get('text') or '').replace('\n', ' ').strip()[:70]
+                    s_dir = direction(s_txt)
+                    sk_dir = direction(sub_key or s_txt)
+                    sk_align = _qt_text_align('right' if sk_dir == 'rtl' else 'left', sk_dir)
+                    s_key_html = _scale_urdu_runs(render_inline_latex(esc(sub_key), resources), URDU_BODY_PT) if sub_key else '<span style="color:#8a9aab"><i>—</i></span>'
+                    parts.append(
+                        f'<tr>'
+                        f'<td width="8%" valign="top"{bg} style="border:1px solid #dce6ee; padding:4px 6px"><p style="margin:0; color:#4b6073; font-size:8.5pt">&nbsp;&nbsp;{s_lbl}</p></td>'
+                        f'<td width="34%" valign="top"{bg} style="border:1px solid #dce6ee; padding:4px 6px"><p dir="{s_dir}" style="margin:0; font-size:8.5pt; color:#64748b">{_scale_urdu_runs(esc(s_txt), 10)}</p></td>'
+                        f'<td width="48%" valign="top"{bg} style="border:1px solid #dce6ee; padding:4px 8px"><p dir="{sk_dir}" style="margin:0; font-size:9.5pt; text-align:{sk_align}">{s_key_html}</p></td>'
+                        f'<td width="10%" valign="top" align="center"{bg} style="border:1px solid #dce6ee; padding:4px 4px"><p style="margin:0; font-size:8.5pt; color:{navy}">{f"[{sub_marks}]" if sub_marks > 0 else "—"}</p></td>'
+                        f'</tr>'
+                    )
+        parts.append('</table>')
+
+    if not has_any_key and running_q == 0:
+        parts.append('<p style="color:#617486; margin-top:12px">No questions added yet.</p>')
+    parts.append('</body></html>')
+    for name, img in resources:
+        doc.addResource(QTextDocument.ResourceType.ImageResource, QUrl(name), img)
+    doc.setHtml(''.join(parts))
+    return doc
+
+
+def export_pdf(exam, path, answers=True, answer_key=False):
     """Render A4 pages with reserved running headers and numbered footers.
 
     Always writes through a seekable local temp file first so QPdfWriter never
@@ -1741,9 +2826,10 @@ def export_pdf(exam, path, answers=True):
         height = max(300, writer.height())
         header_height, footer_height = 28, 36
         body_height = max(200, height - header_height - footer_height)
-        doc = make_document(exam, answers, width)
+        doc = make_answer_key_document(exam, width) if answer_key else make_document(exam, answers, width)
         doc.setPageSize(QSizeF(width, body_height))
-        keep_questions_together(doc, body_height)
+        if not answer_key:
+            keep_questions_together(doc, body_height)
         page_count = max(1, min(500, doc.pageCount()))
         painter = QPainter()
         if not painter.begin(writer):

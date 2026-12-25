@@ -163,10 +163,10 @@ class TableQuestionEditor(QWidget):
         size_box = QFrame()
         size_box.setObjectName('subPanel')
         size_grid = QGridLayout(size_box)
-        size_grid.setContentsMargins(10, 8, 10, 8)
-        size_grid.setSpacing(6)
+        size_grid.setContentsMargins(6, 6, 6, 6) if self._mobile else size_grid.setContentsMargins(10, 8, 10, 8)
+        size_grid.setSpacing(4 if self._mobile else 6)
 
-        size_grid.addWidget(QLabel('Col width'), 0, 0)
+        size_grid.addWidget(QLabel('Col W' if self._mobile else 'Col width'), 0, 0)
         self.col_width_slider = QSlider(Qt.Orientation.Horizontal)
         self.col_width_slider.setRange(8, 85)
         self.col_width_slider.setValue(33)
@@ -176,10 +176,12 @@ class TableQuestionEditor(QWidget):
         self.col_width_spin.setRange(8, 92)
         self.col_width_spin.setSuffix('%')
         self.col_width_spin.setValue(33)
+        if self._mobile:
+            self.col_width_spin.setFixedWidth(74)
         self.col_width_spin.valueChanged.connect(self._on_col_spin_changed)
         size_grid.addWidget(self.col_width_spin, 0, 2)
 
-        size_grid.addWidget(QLabel('Row height'), 1, 0)
+        size_grid.addWidget(QLabel('Row H' if self._mobile else 'Row height'), 1, 0)
         self.row_height_slider = QSlider(Qt.Orientation.Horizontal)
         self.row_height_slider.setRange(MIN_ROW_H, 180)
         self.row_height_slider.setValue(38)
@@ -189,12 +191,14 @@ class TableQuestionEditor(QWidget):
         self.row_height_spin.setRange(MIN_ROW_H, MAX_ROW_H)
         self.row_height_spin.setSuffix(' px')
         self.row_height_spin.setValue(38)
+        if self._mobile:
+            self.row_height_spin.setFixedWidth(74)
         self.row_height_spin.valueChanged.connect(self._on_row_spin_changed)
         size_grid.addWidget(self.row_height_spin, 1, 2)
         size_grid.setColumnStretch(1, 1)
 
         align_row = QHBoxLayout()
-        align_row.setSpacing(6)
+        align_row.setSpacing(4 if self._mobile else 6)
         align_row.addWidget(QLabel('Align'))
         self.align_btns = {}
         for key, label in (('left', 'L'), ('center', 'C'), ('right', 'R')):
@@ -248,9 +252,9 @@ class TableQuestionEditor(QWidget):
             style_grid.addWidget(self.header_col_cb, 0, 1)
             style_grid.addWidget(self.zebra_cb, 0, 2)
             style_grid.addWidget(self.rtl_cb, 0, 3)
-            style_grid.addWidget(QLabel('Borders'), 0, 4)
-            style_grid.addWidget(self.borders_combo, 0, 5)
-            style_grid.setColumnStretch(5, 1)
+            style_grid.addWidget(QLabel('Borders'), 1, 0)
+            style_grid.addWidget(self.borders_combo, 1, 1, 1, 3)
+            style_grid.setColumnStretch(3, 1)
         root.addLayout(style_grid)
 
         self.caption_input = QLineEdit()

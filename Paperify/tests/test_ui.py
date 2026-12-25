@@ -62,7 +62,7 @@ class WorkflowTests(unittest.TestCase):
         w = self.window
         w.exam['sections'].append({'name': 'Time', 'questions': []})
         w.rebuild()
-        w.kind.setCurrentText('Multi-column activity')
+        w.kind.setCurrentText('Activity / Clocks')
         w.activity_clock_preset()
         self.assertEqual(w.activity_columns.value(), 3)
         self.assertEqual(len(w.activity_items), 3)
@@ -437,7 +437,8 @@ class WorkflowTests(unittest.TestCase):
         w.show()
         app.processEvents()
 
-        w.kind.setCurrentText('Comprehension passage')
+        w.kind.setCurrentText('Comprehension / Sub-questions')
+        w.comp_has_passage.setChecked(True)
         w.text.setPlainText('Read the passage carefully.')
         w.comp_passage.setFocus()
         w.comp_passage.setPlainText('Amina visited the quiet library.')
@@ -461,7 +462,7 @@ class WorkflowTests(unittest.TestCase):
 
         self.assertTrue(w.save_question())
         q = w.exam['sections'][0]['questions'][0]
-        self.assertEqual(q['type'], 'Comprehension passage')
+        self.assertEqual(q['type'], 'Comprehension / Sub-questions')
         self.assertIn('Amina visited', q['passage'])
         self.assertIn('font-weight:700', q['passage_html'])
         self.assertEqual(len(q['subquestions']), 2)
@@ -479,7 +480,8 @@ class WorkflowTests(unittest.TestCase):
         # Reload into editor and confirm sub-questions & passage restore
         w.tree.setCurrentItem(w.tree.topLevelItem(0).child(0))
         w.edit_selected()
-        self.assertEqual(w.kind.currentText(), 'Comprehension passage')
+        self.assertEqual(w.kind.currentText(), 'Comprehension / Sub-questions')
+        self.assertTrue(w.comp_has_passage.isChecked())
         self.assertEqual(w.comp_list.count(), 2)
         w.comp_list.setCurrentRow(1)
         self.assertEqual(w.comp_q_text.toPlainText(), 'How was the library?')
@@ -637,9 +639,9 @@ class WorkflowTests(unittest.TestCase):
                 self.assertEqual(mw.exam['school'], FIXED_SCHOOL_NAME)
                 self.assertEqual(mw.exam.get('school_logo', ''), '')
 
-                # Running header option is hidden when branding is locked
+                # Running header option is hidden when branding is locked; Answer key is always available
                 parts = [mw.paper_part.itemData(i) for i in range(mw.paper_part.count())]
-                self.assertEqual(parts, ['body', 'footer'])
+                self.assertEqual(parts, ['body', 'footer', 'answer_key'])
 
                 # edit_branding() must never open dialog
                 with patch.object(main.SchoolBrandingDialog, 'exec') as mock_exec:
@@ -934,6 +936,646 @@ class WorkflowTests(unittest.TestCase):
             finally:
                 mw.close()
 
+    def test_categorized_type_combo_and_header_guard(self):
+        w = self.window
+        model = w.kind.model()
+        headers = []
+        selectable = []
+        for i in range(w.kind.count()):
+            item = model.item(i)
+            if item.flags() == Qt.ItemFlag.NoItemFlags:
+                headers.append((i, item.text()))
+            else:
+                selectable.append(item.text())
+        self.assertEqual(len(headers), len(main.TYPE_GROUPS))
+        self.assertEqual(selectable, main.TYPES)
+        self.assertEqual(len(selectable), 14)
 
+        # Selecting a category header automatically advances to the next selectable type
+        header_idx, _ = headers[0]
+        w.kind.setCurrentIndex(header_idx)
+        w.update_type()
+        self.assertEqual(w.kind.currentIndex(), header_idx + 1)
+        self.assertEqual(w.kind.currentText(), main.TYPES[0])
 
+    def test_all_new_question_editors_round_trip_and_preview(self):
+        w = self.window
+        w.exam['sections'] = [{'name': 'All Types', 'questions': []}]
+        w.rebuild()
 
+        # 1. Fill in the blanks + insert ___ marker + metadata
+        w.kind.setCurrentText('Fill in the blanks')
+        w.text.setPlainText('Complete using the word bank:')
+        w.word_bank_input.setPlainText('sun\nmoon')
+        w.blank_items_input.setPlainText('The sky shows the ')
+        w._active_q_editor = w.blank_items_input
+        w.insert_blank_btn.click()
+        self.assertIn('___', w.blank_items_input.toPlainText())
+        w.q_marks.setValue(3)
+        w.q_show_or.setChecked(True)
+        w.q_page_break.setChecked(True)
+        w.q_answer_key.setText('sun')
+        self.assertTrue(w.save_question())
+
+        # 2. True / False
+        w.kind.setCurrentText('True / False')
+        w.text.setPlainText('Mark T or F')
+        w.tf_style_combo.setCurrentIndex(w.tf_style_combo.findData('circles'))
+        w.tf_input.setPlainText('Water is wet.\nFire is cold.')
+        self.assertTrue(w.save_question())
+
+        # 3. Circle / tick
+        w.kind.setCurrentText('Circle / tick')
+        w.text.setPlainText('Tick the fruits')
+        w.ct_mode_combo.setCurrentIndex(w.ct_mode_combo.findData('tick'))
+        w.ct_input.setPlainText('Apple / Chair / Mango')
+        self.assertTrue(w.save_question())
+
+        # 4. Ordering / sorting (verify sort_cols_widget toggles by mode)
+        w.kind.setCurrentText('Ordering / sorting')
+        w.order_mode_combo.setCurrentIndex(w.order_mode_combo.findData('boxes'))
+        w.update_order_mode()
+        self.assertTrue(w.sort_cols_widget.isHidden())
+        w.order_mode_combo.setCurrentIndex(w.order_mode_combo.findData('sort_two'))
+        w.update_order_mode()
+        self.assertFalse(w.sort_cols_widget.isHidden())
+        w.text.setPlainText('Sort into groups')
+        w.sort_col_a_input.setText('Living')
+        w.sort_col_b_input.setText('Non-living')
+        w.order_input.setPlainText('Cat\nRock')
+        self.assertTrue(w.save_question())
+
+        # 5. Tracing / handwriting
+        w.kind.setCurrentText('Tracing / handwriting')
+        w.text.setPlainText('Trace neatly')
+        w.trace_style_combo.setCurrentText('Four-line English')
+        w.trace_repeats_spin.setValue(3)
+        w.trace_input.setPlainText('Aa\nBb')
+        self.assertTrue(w.save_question())
+
+        # 6. Draw / colour
+        w.kind.setCurrentText('Draw / colour')
+        w.text.setPlainText('Draw and colour')
+        w.draw_size_combo.setCurrentIndex(w.draw_size_combo.findData('large'))
+        w.draw_boxes_spin.setValue(2)
+        w.draw_labels_input.setText('Tree, Flower')
+        self.assertTrue(w.save_question())
+
+        # 7. Counting
+        w.kind.setCurrentText('Counting')
+        w.text.setPlainText('Count the objects')
+        initial_rows = len(w.count_items)
+        w.add_count_row(symbol='star', count=3, label='Stars')
+        w.add_count_row(symbol='heart', count=4, label='Hearts')
+        self.assertEqual(len(w.count_items), initial_rows + 2)
+        w._update_count_row(len(w.count_items) - 1, 'label', 'Red Hearts')
+        w._remove_count_row(0)
+        self.assertEqual(len(w.count_items), initial_rows + 1)
+        self.assertTrue(w.save_question())
+
+        # 8. Multiple choice — Picture options mode
+        img = QImage(40, 30, QImage.Format.Format_RGB32); img.fill(QColor('#a4b8e8'))
+        buf = QBuffer(); buf.open(QIODevice.OpenModeFlag.WriteOnly); img.save(buf, 'PNG')
+        b64 = base64.b64encode(bytes(buf.data())).decode()
+        w.kind.setCurrentText('Multiple choice')
+        w.mcq_mode_combo.setCurrentIndex(w.mcq_mode_combo.findData('picture'))
+        w.text.setPlainText('Select the picture')
+        w.load_picture_choice([])
+        w.add_picture_option(b64, 'First')
+        w.add_picture_option(b64, 'Second')
+        w._update_pic_choice_label(0, 'Alpha')
+        w._move_picture_option(1, -1)
+        self.assertEqual(w.pic_choice_items[0]['label'], 'Second')
+        w._remove_picture_option(1)
+        self.assertTrue(w.save_question())
+
+        # 9. Comprehension / Sub-questions (without passage) with marks & answer key
+        w.kind.setCurrentText('Comprehension / Sub-questions')
+        w.comp_has_passage.setChecked(False)
+        w.text.setPlainText('Answer all parts:')
+        w.load_comprehension({'subquestions': []})
+        w.comp_q_text.setPlainText('Part one')
+        w.comp_q_marks.setValue(2)
+        w.comp_q_answer_key.setText('Key 1')
+        w.add_comp_question()
+        w.comp_q_text.setPlainText('Part two')
+        w.comp_q_marks.setValue(3)
+        w.comp_q_answer_key.setText('Key 2')
+        w.move_comp_question(-1)
+        self.assertEqual(w.comp_items[0]['text'], 'Part two')
+        w.remove_comp_question()
+        self.assertEqual(len(w.comp_items), 1)
+        self.assertTrue(w.save_question())
+
+        # 10. MCQ column override & shuffle + Match custom headers
+        w.kind.setCurrentText('Multiple choice')
+        w.text.setPlainText('Pick one')
+        w.extra.setPlainText('One\nTwo\nThree\nFour')
+        w.mcq_cols.setCurrentIndex(w.mcq_cols.findData(2))
+        with patch('paperify.app.random.shuffle', side_effect=lambda items: items.reverse()):
+            w.shuffle_mcq_options()
+        self.assertEqual(w.extra.toPlainText().splitlines(), ['Four', 'Three', 'Two', 'One'])
+        self.assertTrue(w.save_question())
+
+        w.kind.setCurrentText('Match Columns')
+        w.text.setPlainText('Match pairs')
+        w.match_col_a_title.setText('Left Col')
+        w.match_col_b_title.setText('Right Col')
+        w.extra.setPlainText('A\nB')
+        w.match.setPlainText('1\n2')
+        self.assertTrue(w.save_question())
+
+        qs = w.exam['sections'][0]['questions']
+        self.assertEqual(len(qs), 11)
+        self.assertEqual(qs[0]['marks'], 3)
+        self.assertTrue(qs[0]['show_or'])
+        self.assertTrue(qs[0]['page_break_before'])
+        self.assertEqual(qs[0]['answer_key'], 'sun')
+        self.assertEqual(qs[1]['tf_style'], 'circles')
+        self.assertEqual(qs[2]['ct_mode'], 'tick')
+        self.assertEqual(qs[3]['order_mode'], 'sort_two')
+        self.assertEqual(qs[3]['sort_col_a'], 'Living')
+        self.assertEqual(qs[4]['trace_repeats'], 3)
+        self.assertEqual(qs[5]['draw_size'], 'large')
+        self.assertEqual(qs[6]['count_items'][-1]['label'], 'Red Hearts')
+        self.assertEqual(qs[7]['picture_options'][0]['label'], 'Second')
+        self.assertEqual(qs[8]['subquestions'][0]['answer_key'], 'Key 1')
+        self.assertEqual(qs[9]['mcq_columns'], 2)
+        self.assertEqual(qs[10]['col_a_title'], 'Left Col')
+        self.assertEqual(qs[10]['col_b_title'], 'Right Col')
+
+        # Re-open Fill in the blanks for editing and verify metadata restored
+        q0_item = w.tree.topLevelItem(0).child(0)
+        w.tree.setCurrentItem(q0_item)
+        w.select_item(q0_item, 0)
+        self.assertEqual(w.q_marks.value(), 3)
+        self.assertTrue(w.q_show_or.isChecked())
+        self.assertTrue(w.q_page_break.isChecked())
+        self.assertEqual(w.q_answer_key.text(), 'sun')
+        w.clear_editor()
+
+        # Preview renders both full paper and read-only Answer key without polluting paper_edits
+        w.tabs.setCurrentIndex(2)
+        w.load_paper_part()
+        plain = w.preview.toPlainText()
+        for snippet in ('Complete using the word bank:', 'Mark T or F', 'Tick the fruits',
+                        'Sort into groups', 'Trace neatly', 'Draw and colour',
+                        'Count the objects', 'Select the picture', 'Answer all parts:',
+                        'Left Col', 'Right Col'):
+            self.assertIn(snippet, plain)
+
+        w.paper_part.setCurrentIndex(w.paper_part.findData('answer_key'))
+        w.load_paper_part()
+        self.assertTrue(w.preview.isReadOnly())
+        self.assertIn('ANSWER KEY', w.preview.toPlainText())
+        self.assertIn('sun', w.preview.toPlainText())
+        self.assertNotIn('answer_key', w.exam.get('paper_edits', {}))
+
+    def test_outline_duplicate_move_exam_actions_and_section_continue_numbering(self):
+        w = self.window
+        w.fields['test'].setText('Master Paper')
+        w.exam['sections'] = [
+            {'name': 'Sec 1', 'questions': [
+                {'type': 'Short/Long Question', 'text': 'Q one', 'marks': 2},
+                {'type': 'Short/Long Question', 'text': 'Q two', 'marks': 3},
+            ]},
+            {'name': 'Sec 2', 'continue_numbering': True, 'questions': [
+                {'type': 'Short/Long Question', 'text': 'Q three', 'marks': 5},
+            ]},
+        ]
+        w.rebuild()
+
+        # Auto-fill total marks sums all question marks
+        w.auto_fill_total_marks()
+        self.assertEqual(w.fields['marks'].text(), '10')
+        w.persist()
+        self.assertEqual(w.exam['marks'], '10')
+
+        # Duplicate and move question
+        q0 = w.tree.topLevelItem(0).child(0)
+        w.tree.setCurrentItem(q0)
+        w.duplicate_selected()
+        self.assertEqual(len(w.exam['sections'][0]['questions']), 3)
+        self.assertEqual(w.exam['sections'][0]['questions'][1]['text'], 'Q one')
+
+        w.move_selected(1)
+        self.assertEqual([q['text'] for q in w.exam['sections'][0]['questions']], ['Q one', 'Q two', 'Q one'])
+
+        # Duplicate and move section
+        s0 = w.tree.topLevelItem(0)
+        w.tree.setCurrentItem(s0)
+        w.duplicate_selected()
+        self.assertEqual(len(w.exam['sections']), 3)
+        self.assertEqual(w.exam['sections'][1]['name'], 'Sec 1 (copy)')
+        w.move_selected(-1)
+        self.assertEqual(w.exam['sections'][0]['name'], 'Sec 1 (copy)')
+
+        # Duplicate exam creates a new library copy with its own exam_id
+        orig_id = w.exam_id
+        w.duplicate_exam()
+        self.assertIsNotNone(w.exam_id)
+        self.assertNotEqual(w.exam_id, orig_id)
+        self.assertEqual(w.exam['test'], 'Master Paper (copy)')
+
+        # JSON export/import and Answer Key PDF export via file dialogs
+        json_path = Path(self.tmp.name) / 'roundtrip.paperify.json'
+        ak_path = Path(self.tmp.name) / 'key.pdf'
+        with patch('PySide6.QtWidgets.QFileDialog.getSaveFileName', return_value=(str(json_path), 'JSON')), \
+             patch('PySide6.QtWidgets.QMessageBox.information'):
+            w.export_json()
+        self.assertTrue(json_path.is_file())
+
+        with patch('PySide6.QtWidgets.QFileDialog.getOpenFileName', return_value=(str(json_path), 'JSON')):
+            w.import_json()
+        self.assertEqual(w.exam['test'], 'Master Paper (copy)')
+
+        with patch('PySide6.QtWidgets.QFileDialog.getSaveFileName', return_value=(str(ak_path), 'PDF')), \
+             patch('PySide6.QtWidgets.QMessageBox.information'):
+            w.export_answer_key()
+        self.assertTrue(ak_path.read_bytes().startswith(b'%PDF'))
+
+        # SectionDialog continue_numbering round-trip
+        dlg = main.SectionDialog(w, {'name': 'Part B', 'continue_numbering': True})
+        try:
+            self.assertTrue(dlg.continue_numbering.isChecked())
+            self.assertTrue(dlg.result_data()['continue_numbering'])
+            dlg.continue_numbering.setChecked(False)
+            self.assertFalse(dlg.result_data()['continue_numbering'])
+        finally:
+            dlg.close()
+
+        # Android export_json writes directly to android_export_dir without QFileDialog
+        export_dir = Path(self.tmp.name) / 'android_json_exports'
+        export_dir.mkdir(exist_ok=True)
+        w._android = True
+        try:
+            with patch.object(main, 'android_export_dir', return_value=export_dir), \
+                 patch('PySide6.QtWidgets.QFileDialog.getSaveFileName') as mock_save, \
+                 patch('PySide6.QtWidgets.QMessageBox.information'):
+                w.export_json()
+                mock_save.assert_not_called()
+            saved = list(export_dir.glob('*.paperify.json'))
+            self.assertEqual(len(saved), 1)
+            env = json.loads(saved[0].read_text(encoding='utf-8'))
+            self.assertEqual(env['format'], 'paperify-exam')
+            self.assertEqual(env['version'], 1)
+            self.assertEqual(env['exam']['test'], 'Master Paper (copy)')
+        finally:
+            w._android = False
+
+    def test_streamlined_question_types_ux_and_legacy_migration(self):
+        from PySide6.QtCore import QBuffer, QIODevice
+        from PySide6.QtGui import QColor, QImage
+        import base64
+
+        w = self.window
+        w.exam['sections'].append({'name': 'Streamline Audit', 'questions': []})
+        w.rebuild()
+        w.tabs.setCurrentIndex(1)
+        w.show()
+        app.processEvents()
+
+        # 1. Exactly 14 canonical non-redundant types
+        self.assertEqual(len(main.TYPES), 14)
+        self.assertEqual(len(set(main.TYPES)), 14)
+
+        # 2. Switching through all 14 untouched types keeps editor_has_content() False,
+        #    updates placeholders, and toggles contextual controls accurately.
+        w.clear_editor()
+        for qtype in main.TYPES:
+            w.kind.setCurrentText(qtype)
+            app.processEvents()
+            self.assertFalse(w.editor_has_content(), f'Untouched {qtype!r} reported dirty')
+            self.assertTrue(w.text.placeholderText(), f'Missing placeholder for {qtype!r}')
+            self.assertEqual(
+                not w.answer_area_widget.isHidden(),
+                qtype in main.OUTER_ANSWER_TYPES,
+                f'Unexpected answer_area visibility for {qtype!r}',
+            )
+            self.assertFalse(w.q_answer_key.isHidden(), f'Answer key hidden for {qtype!r}')
+            self.assertEqual(
+                not w.insert_blank_btn.isHidden(),
+                qtype in main.BLANK_BUTTON_TYPES,
+                f'Unexpected insert_blank visibility for {qtype!r}',
+            )
+
+        # 3. Switching from Short/Long with Box to a self-contained type resets answer_style to None
+        w.kind.setCurrentText('Short/Long Question')
+        w.answer_style.setCurrentText('Box')
+        w.kind.setCurrentText('Multiple choice')
+        self.assertEqual(w.answer_style.currentText(), 'None')
+
+        # 4. Picture MCQ shuffle & column override in unified Multiple choice
+        img = QImage(40, 30, QImage.Format.Format_RGB32); img.fill(QColor('#9bd0c5'))
+        buf = QBuffer(); buf.open(QIODevice.OpenModeFlag.WriteOnly); img.save(buf, 'PNG')
+        b64 = base64.b64encode(bytes(buf.data())).decode()
+        w.mcq_mode_combo.setCurrentIndex(w.mcq_mode_combo.findData('picture'))
+        self.assertFalse(w.pic_choice_group.isHidden())
+        self.assertTrue(w.extra.isHidden())
+        w.add_picture_option(b64, 'First')
+        w.add_picture_option(b64, 'Second')
+        with patch('paperify.app.random.shuffle', side_effect=lambda items: items.reverse()):
+            w.shuffle_mcq_options()
+        self.assertEqual([it['label'] for it in w.pic_choice_items], ['Second', 'First'])
+        w.mcq_cols.setCurrentIndex(w.mcq_cols.findData(2))
+        w.text.setPlainText('Pick picture')
+        self.assertTrue(w.save_question())
+        saved_pmcq = w.exam['sections'][0]['questions'][-1]
+        self.assertEqual(saved_pmcq['type'], 'Multiple choice')
+        self.assertEqual(saved_pmcq['mcq_mode'], 'picture')
+        self.assertEqual(saved_pmcq['mcq_columns'], 2)
+
+        # 5. Activity / Clocks: 1-clock preset + immediate save flushes unblurred clock text
+        w.kind.setCurrentText('Activity / Clocks')
+        w.activity_single_clock_preset()
+        self.assertEqual(w.activity_columns.value(), 1)
+        self.assertEqual(len(w.activity_items), 1)
+        w.activity_clock.setText('08:45')
+        w.activity_caption.setText('Morning bell')
+        # Save directly without emitting editingFinished first
+        self.assertTrue(w.save_question())
+        saved_clk = w.exam['sections'][0]['questions'][-1]
+        self.assertEqual(saved_clk['type'], 'Activity / Clocks')
+        self.assertEqual(saved_clk['activity_grid']['items'][0]['clock'], '08:45')
+        self.assertEqual(saved_clk['activity_grid']['items'][0]['caption'], 'Morning bell')
+
+        # 6. Comprehension / Sub-questions: unchecking passage strips hidden passage on save
+        w.kind.setCurrentText('Comprehension / Sub-questions')
+        w.comp_has_passage.setChecked(True)
+        w.comp_passage.setPlainText('Hidden draft text')
+        w.comp_has_passage.setChecked(False)
+        self.assertTrue(w.comp_passage.isHidden())
+        w.comp_q_text.setPlainText('Only sub-question')
+        self.assertTrue(w.save_question())
+        saved_sub = w.exam['sections'][0]['questions'][-1]
+        self.assertEqual(saved_sub['passage'], '')
+        self.assertEqual(saved_sub['subquestions'][0]['text'], 'Only sub-question')
+
+        # 7. Loading ALL 8 legacy question types into editor maps cleanly without data loss
+        legacy_questions = [
+            {'type': 'MCQ', 'text': 'Legacy MCQ', 'options': ['X', 'Y']},
+            {'type': 'Picture prompt', 'text': 'Legacy Pic Prompt', 'answer_style': 'Lines', 'answer_lines': 2},
+            {'type': 'Sentence completion', 'text': 'Sky is ___.', 'answer_style': 'Lines', 'answer_lines': 1},
+            {'type': 'Picture choice', 'text': 'Legacy Pic Choice', 'picture_options': [{'image': b64, 'label': 'Pic A'}]},
+            {'type': 'Comprehension passage', 'text': 'Legacy Comp', 'passage': 'A story.', 'subquestions': [{'text': 'Q1'}]},
+            {'type': 'Sub-questions (a, b, c…)', 'text': 'Legacy SubQ', 'subquestions': [{'text': 'Part A'}]},
+            {'type': 'Clock', 'text': 'Legacy Clock', 'clock': '11:20', 'answer_style': 'Box'},
+            {'type': 'Multi-column activity', 'text': 'Legacy Activity', 'activity_grid': {'columns': 2, 'items': [{'kind': 'prompt', 'caption': 'C1', 'answer': 'Lines'}]}},
+        ]
+        w.exam['sections'] = [{'name': 'Legacy Sec', 'questions': legacy_questions}]
+        w.rebuild()
+        sec_item = w.tree.topLevelItem(0)
+
+        expected = [
+            ('Multiple choice', lambda: self.assertEqual(w.mcq_mode_combo.currentData(), 'text')),
+            ('Short/Long Question', lambda: self.assertEqual(w.answer_style.currentText(), 'Lines')),
+            ('Fill in the blanks', lambda: self.assertIn('___', w.text.toPlainText())),
+            ('Multiple choice', lambda: (self.assertEqual(w.mcq_mode_combo.currentData(), 'picture'), self.assertEqual(len(w.pic_choice_items), 1))),
+            ('Comprehension / Sub-questions', lambda: (self.assertTrue(w.comp_has_passage.isChecked()), self.assertIn('A story.', w.comp_passage.toPlainText()))),
+            ('Comprehension / Sub-questions', lambda: (self.assertFalse(w.comp_has_passage.isChecked()), self.assertEqual(len(w.comp_items), 1))),
+            ('Activity / Clocks', lambda: (self.assertEqual(w.activity_columns.value(), 1), self.assertEqual(w.activity_items[0]['clock'], '11:20'), self.assertEqual(w.activity_items[0]['answer'], 'Box'), self.assertEqual(w.answer_style.currentText(), 'None'))),
+            ('Activity / Clocks', lambda: (self.assertEqual(w.activity_columns.value(), 2), self.assertEqual(w.activity_items[0]['caption'], 'C1'))),
+        ]
+        for idx, (exp_type, check) in enumerate(expected):
+            item = sec_item.child(idx)
+            w.tree.setCurrentItem(item)
+            w.select_item(item, 0)
+            self.assertEqual(w.kind.currentText(), exp_type)
+            check()
+            w.clear_editor()
+
+    def test_mcq_structured_option_list_editor_syncs_and_sets_answer_key(self):
+        w = self.window
+        try:
+            w.exam['sections'].append({'name': 'MCQ Sec', 'questions': []})
+            w.rebuild()
+            w.kind.setCurrentText('Multiple choice')
+            ed = w.mcq_list_editor
+            ed.bulk_btn.setChecked(True)
+            w.extra.setPlainText('')
+            ed.bulk_btn.setChecked(False)
+            app.processEvents()
+            ed._rows[0]['editor'].setPlainText('Alpha')
+            ed._rows[1]['editor'].setPlainText('Beta')
+            ed.add_option('Gamma')
+            app.processEvents()
+            # Only non-empty options pushed into canonical source
+            self.assertEqual([ln.strip() for ln in w.extra.toPlainText().splitlines() if ln.strip()], ['Alpha', 'Beta', 'Gamma'])
+            # Clicking badge B updates q_answer_key
+            ed._rows[1]['badge'].click()
+            self.assertEqual(w.q_answer_key.text().strip().upper(), 'B')
+            # Moving row 1 up swaps Alpha/Beta in canonical source
+            ed._move_row_widget(ed._rows[1]['widget'], -1)
+            self.assertEqual([ln.strip() for ln in w.extra.toPlainText().splitlines() if ln.strip()][:2], ['Beta', 'Alpha'])
+            # Bulk toggle exposes canonical source and syncs edits back
+            ed.bulk_btn.setChecked(True)
+            self.assertTrue(ed.is_bulk_mode())
+            self.assertFalse(w.extra.isHidden())
+            w.extra.setPlainText('One\nTwo\nThree\nFour')
+            ed.bulk_btn.setChecked(False)
+            app.processEvents()
+            self.assertEqual(len(ed._rows), 4)
+            self.assertEqual(ed._rows[3]['editor'].toPlainText().strip(), 'Four')
+            # No ghost duplicate rows left in layout
+            self.assertEqual(ed.rows_layout.count(), len(ed._rows))
+            # Shuffle updates structured editor
+            with patch('paperify.app.random.shuffle', side_effect=lambda items: items.reverse()):
+                w.shuffle_mcq_options()
+            app.processEvents()
+            self.assertEqual(ed._rows[0]['editor'].toPlainText().strip(), 'Four')
+        finally:
+            w.clear_editor()
+
+    def test_true_false_structured_editor_auto_fills_key_english_and_urdu(self):
+        w = self.window
+        try:
+            w.exam['sections'].append({'name': 'TF Sec', 'questions': []})
+            w.rebuild()
+            w.kind.setCurrentText('True / False')
+            ed = w.tf_list_editor
+            ed.bulk_btn.setChecked(True)
+            w.tf_input.setPlainText('Sun rises in east.\nIce is hot.')
+            ed.bulk_btn.setChecked(False)
+            app.processEvents()
+            ed._rows[0]['btn_t'].click()
+            ed._rows[1]['btn_f'].click()
+            key = w.q_answer_key.text()
+            self.assertIn('T', key)
+            self.assertIn('F', key)
+            # Urdu statements auto-emit صحیح / غلط in the answer key
+            ed.bulk_btn.setChecked(True)
+            w.tf_input.setPlainText('سورج مشرق سے نکلتا ہے۔')
+            ed.bulk_btn.setChecked(False)
+            app.processEvents()
+            ed._rows[0]['btn_t'].click()
+            self.assertIn('صحیح', w.q_answer_key.text())
+            ed._rows[0]['btn_f'].click()
+            self.assertIn('غلط', w.q_answer_key.text())
+        finally:
+            w.clear_editor()
+
+    def test_match_pairs_editor_sync_shuffle_and_bulk_toggle(self):
+        w = self.window
+        try:
+            w.exam['sections'].append({'name': 'Match Sec', 'questions': []})
+            w.rebuild()
+            w.kind.setCurrentText('Match Columns')
+            ed = w.match_pairs_editor
+            ed.bulk_btn.setChecked(True)
+            self.assertFalse(w.match_bulk_host.isHidden())
+            self.assertFalse(w.extra.isHidden())
+            self.assertFalse(w.match.isHidden())
+            w.extra.setPlainText('Cat\nDog\nBird')
+            w.match.setPlainText('Meow\nBark\nChirp')
+            ed.bulk_btn.setChecked(False)
+            app.processEvents()
+            self.assertTrue(w.match_bulk_host.isHidden())
+            self.assertEqual(len(ed._rows), 3)
+            self.assertEqual(ed.rows_layout.count(), 3)
+            # Shuffle Column B keeps Column A intact
+            class _RevRng:
+                def shuffle(self, seq): seq.reverse()
+            ed.shuffle_column_b(rng=_RevRng())
+            self.assertEqual([ln.strip() for ln in w.extra.toPlainText().splitlines() if ln.strip()], ['Cat', 'Dog', 'Bird'])
+            self.assertEqual([ln.strip() for ln in w.match.toPlainText().splitlines() if ln.strip()], ['Chirp', 'Bark', 'Meow'])
+        finally:
+            w.clear_editor()
+
+    def test_remaining_structured_editors_sync(self):
+        w = self.window
+        try:
+            w.exam['sections'].append({'name': 'Misc Sec', 'questions': []})
+            w.rebuild()
+
+            # Fill in the blanks: WordBankChipsBar + BlankStatementsEditor inline ___
+            w.kind.setCurrentText('Fill in the blanks')
+            w.word_bank_input.setPlainText('sun, moon, stars')
+            app.processEvents()
+            self.assertFalse(w.word_bank_chips.isHidden())
+            bed = w.blank_statements_editor
+            bed._rows[0]['editor'].setPlainText('The ')
+            bed._insert_blank_into(bed._rows[0]['editor'])
+            self.assertIn('___', w.blank_items_input.toPlainText())
+
+            # Circle / tick
+            w.kind.setCurrentText('Circle / tick')
+            ced = w.ct_list_editor
+            ced._rows[0]['label'].setText('Q1')
+            ced._rows[0]['choices'].setText('cat | dog | car')
+            self.assertIn('cat | dog | car', w.ct_input.toPlainText())
+
+            # Ordering / sorting shuffle
+            w.kind.setCurrentText('Ordering / sorting')
+            oed = w.order_list_editor
+            oed.bulk_btn.setChecked(True)
+            w.order_input.setPlainText('First\nSecond\nThird')
+            oed.bulk_btn.setChecked(False)
+            app.processEvents()
+            class _RevRng:
+                def shuffle(self, seq): seq.reverse()
+            oed.shuffle_items(rng=_RevRng())
+            self.assertEqual([ln.strip() for ln in w.order_input.toPlainText().splitlines() if ln.strip()], ['Third', 'Second', 'First'])
+
+            # Tracing preset
+            w.kind.setCurrentText('Tracing / handwriting')
+            w.trace_rows_editor.apply_preset(['Aa', 'Bb', 'Cc'])
+            self.assertEqual([ln.strip() for ln in w.trace_input.toPlainText().splitlines() if ln.strip()], ['Aa', 'Bb', 'Cc'])
+
+            # Words / Sentences
+            w.kind.setCurrentText('Words / Sentences')
+            w.words_list_editor.bulk_btn.setChecked(True)
+            w.words_input.setPlainText('Honest\nBrave')
+            w.words_list_editor.bulk_btn.setChecked(False)
+            app.processEvents()
+            self.assertEqual(w.words_list_editor._rows[0]['editor'].toPlainText().strip(), 'Honest')
+            self.assertEqual(w.words_list_editor._rows[1]['editor'].toPlainText().strip(), 'Brave')
+            self.assertEqual(w.words_list_editor.rows_layout.count(), len(w.words_list_editor._rows))
+
+            # Draw / colour bidirectional sync
+            w.kind.setCurrentText('Draw / colour')
+            w.draw_boxes_spin.setValue(2)
+            app.processEvents()
+            w.draw_boxes_visual._inputs[0].setText('Morning')
+            w.draw_boxes_visual._inputs[1].setText('Night')
+            self.assertEqual(w.draw_labels_input.text(), 'Morning | Night')
+            w.draw_labels_input.setText('Day | Dusk')
+            self.assertEqual(w.draw_boxes_visual._inputs[0].text(), 'Day')
+            self.assertEqual(w.draw_boxes_visual._inputs[1].text(), 'Dusk')
+        finally:
+            w.clear_editor()
+
+    def test_live_question_preview_renders_multiple_types_and_toggles_answer_space(self):
+        w = self.window
+        try:
+            w.exam['sections'].append({'name': 'Prev Sec', 'questions': []})
+            w.rebuild()
+            w.resize(1280, 860)
+            w.show()
+            w.tabs.setCurrentIndex(1)
+            prev = w.live_q_preview
+            self.assertIsNotNone(prev)
+            self.assertTrue(prev.isVisible())
+
+            w.kind.setCurrentText('Short/Long Question')
+            w.text.setPlainText('Explain the water cycle.')
+            w.answer_style.setCurrentText('Lines')
+            w.answer_lines.setValue(3)
+            prev.render_now()
+            html_with = prev.browser.toHtml()
+            self.assertIn('Explain the water cycle.', prev.browser.toPlainText())
+            prev.answers_cb.setChecked(False)
+            html_without = prev.browser.toHtml()
+            self.assertNotEqual(html_with, html_without)
+            prev.answers_cb.setChecked(True)
+
+            w.kind.setCurrentText('Multiple choice')
+            w.text.setPlainText('Capital of Pakistan?')
+            w.extra.setPlainText('Lahore\nIslamabad\nKarachi')
+            prev.render_now()
+            txt = prev.browser.toPlainText()
+            self.assertIn('Capital of Pakistan?', txt)
+            self.assertIn('Islamabad', txt)
+
+            w.kind.setCurrentText('Match Columns')
+            w.extra.setPlainText('Sun\nMoon')
+            w.match.setPlainText('Day\nNight')
+            prev.render_now()
+            self.assertIn('Sun', prev.browser.toPlainText())
+            self.assertIn('Night', prev.browser.toPlainText())
+
+            w.kind.setCurrentText('Counting')
+            w.add_count_row(symbol='star', count=4, label='Stars')
+            prev.render_now()
+            self.assertIn('Stars', prev.browser.toPlainText())
+        finally:
+            w.clear_editor()
+
+    def test_android_360px_all_question_types_fit_without_horizontal_overflow(self):
+        android_lib = Library(Path(self.tmp.name) / 'android.sqlite3')
+        with patch.dict(os.environ, {'PAPERIFY_ANDROID': '1'}), patch.object(main, 'Library', return_value=android_lib):
+            wa = main.App()
+            try:
+                wa.exam['sections'].append({'name': 'Mobile Sec', 'questions': []})
+                wa.rebuild()
+                wa.resize(360, 780)
+                wa.show()
+                wa.tabs.setCurrentIndex(1)
+                app.processEvents()
+                self.assertIsNone(wa.live_q_preview)
+                all_kinds = [
+                    'Short/Long Question', 'Fill in the blanks', 'Comprehension / Sub-questions',
+                    'Words / Sentences', 'Multiple choice', 'True / False', 'Match Columns',
+                    'Circle / tick', 'Ordering / sorting', 'Table', 'Activity / Clocks',
+                    'Tracing / handwriting', 'Draw / colour', 'Counting',
+                ]
+                for kind in all_kinds:
+                    wa.kind.setCurrentText(kind)
+                    if kind == 'Draw / colour':
+                        wa.draw_boxes_spin.setValue(2)
+                    for _ in range(4):
+                        app.processEvents()
+                    hmax = wa.editor_scroll.horizontalScrollBar().maximum()
+                    self.assertEqual(hmax, 0, f'Android 360px horizontal overflow ({hmax}px) for {kind}')
+            finally:
+                wa.clear_editor()
+                wa.close()

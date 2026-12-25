@@ -106,3 +106,69 @@ def import_csv(path):
                     q['col_b'] = row[4].split('|') if len(row) > 4 else []
                 section['questions'].append(q)
     return exam
+
+
+EXAM_FORMAT = 'paperify-exam'
+EXAM_FORMAT_VERSION = 1
+EXAM_FILE_EXT = '.paperify.json'
+
+
+def sanitize_exam_filename(name, ext=EXAM_FILE_EXT):
+    """Return a cross-platform safe filename for exported exam packages."""
+    import re
+
+    raw = str(name or '').strip()
+    for suffix in (EXAM_FILE_EXT, '.json'):
+        if raw.lower().endswith(suffix):
+            raw = raw[:-len(suffix)]
+            break
+    cleaned = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', '-', raw)
+    cleaned = re.sub(r'\s+', ' ', cleaned).strip(' .-')
+    if not cleaned:
+        cleaned = 'paperify-paper'
+    return f'{cleaned[:80]}{ext}'
+
+
+def export_exam_json(exam, path):
+    """Write a self-describing, versioned .paperify.json paper package (supports Android content:// URIs)."""
+    from .document import write_file_bytes
+
+    if not isinstance(exam, dict):
+        raise ValueError('Exam data must be a dictionary.')
+    envelope = {
+        'format': EXAM_FORMAT,
+        'version': EXAM_FORMAT_VERSION,
+        'exported_at': datetime.now(timezone.utc).isoformat(),
+        'exam': exam,
+    }
+    payload = json.dumps(envelope, ensure_ascii=False, indent=2).encode('utf-8')
+    write_file_bytes(path, payload)
+
+
+def import_exam_json(path):
+    """Load and validate a .paperify.json package or legacy raw exam JSON (supports Android content:// URIs)."""
+    from .document import read_file_bytes
+
+    raw = read_file_bytes(path)
+    data = json.loads(raw.decode('utf-8-sig'))
+    if not isinstance(data, dict):
+        raise ValueError('Paper file must contain a JSON object.')
+    if 'format' in data:
+        if data.get('format') != EXAM_FORMAT:
+            raise ValueError(f"Unsupported paper format: {data.get('format')!r}.")
+        version = data.get('version')
+        if version != EXAM_FORMAT_VERSION:
+            raise ValueError(f'Unsupported paper format version: {version!r}.')
+        exam = data.get('exam')
+        if not isinstance(exam, dict):
+            raise ValueError('Paper file is missing a valid exam object.')
+    else:
+        exam = data
+    sections = exam.get('sections')
+    if sections is None:
+        exam['sections'] = []
+    elif not isinstance(sections, list) or not all(isinstance(sec, dict) for sec in sections):
+        raise ValueError('Paper file has an invalid sections list.')
+    exam.setdefault('test', 'Imported test')
+    return exam
+

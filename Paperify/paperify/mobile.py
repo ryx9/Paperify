@@ -95,13 +95,14 @@ def bind_auto_grow_editor(editor, min_height=88):
 
     def _sync_height(*_args):
         vp_w = editor.viewport().width()
-        if vp_w < 40:
-            target = min_height
-        else:
-            doc_h = int(editor.document().size().height()) + 22
-            target = max(min_height, doc_h)
+        doc_h = int(editor.document().size().height())
+        if not editor.isVisible() or vp_w < 40:
+            doc_h = max(doc_h, editor.document().blockCount() * 22)
+        target = max(min_height, doc_h + 22)
         if editor.minimumHeight() != target or editor.maximumHeight() != target:
             editor.setFixedHeight(target)
+            if not editor.isVisible():
+                editor.resize(editor.width(), target)
 
     editor._sync_auto_grow = _sync_height
     editor.document().documentLayout().documentSizeChanged.connect(_sync_height)
@@ -339,6 +340,11 @@ class MobileExportDialog(QDialog):
         self.answers_check.setChecked(bool(include_answers))
         form_layout.addWidget(self.answers_check)
 
+        self.answer_key_check = QCheckBox('Export teacher Answer Key instead')
+        self.answer_key_check.setChecked(False)
+        self.answer_key_check.toggled.connect(lambda checked: self.answers_check.setEnabled(not checked))
+        form_layout.addWidget(self.answer_key_check)
+
         export_dir = android_export_dir()
         self.export_dir = export_dir
         dest_note = QLabel(f'Saves to: {export_dir}')
@@ -404,7 +410,12 @@ class MobileExportDialog(QDialog):
         QApplication.processEvents()
         try:
             dest = Path(target_path) if target_path is not None else unique_pdf_path(self.export_dir, self.name_input.text())
-            export_pdf(self.exam, dest, self.answers_check.isChecked())
+            export_pdf(
+                self.exam,
+                dest,
+                self.answers_check.isChecked(),
+                answer_key=self.answer_key_check.isChecked(),
+            )
             self.saved_path = dest
             size_kb = max(1, round(dest.stat().st_size / 1024))
             size_label = f'{size_kb / 1024:.2f} MB' if size_kb >= 1024 else f'{size_kb} KB'
