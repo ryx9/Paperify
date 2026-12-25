@@ -206,16 +206,22 @@ class TableQuestionEditor(QWidget):
             btn.setObjectName('formatButton')
             btn.setCheckable(True)
             btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            if self._mobile:
+                btn.setFixedWidth(34)
             btn.clicked.connect(lambda _=False, a=key: self.set_current_column_align(a))
             self.align_btns[key] = btn
             align_row.addWidget(btn)
         self.equalize_btn = QPushButton('Equalize')
         self.equalize_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.equalize_btn.clicked.connect(self.equalize_columns)
-        align_row.addWidget(self.equalize_btn, 1 if self._mobile else 0)
-        if not self._mobile:
+        if self._mobile:
             align_row.addStretch()
-        size_grid.addLayout(align_row, 2, 0, 1, 3)
+            size_grid.addLayout(align_row, 2, 0, 1, 3)
+            size_grid.addWidget(self.equalize_btn, 3, 0, 1, 3)
+        else:
+            align_row.addWidget(self.equalize_btn)
+            align_row.addStretch()
+            size_grid.addLayout(align_row, 2, 0, 1, 3)
         root.addWidget(size_box)
 
         # Style options
