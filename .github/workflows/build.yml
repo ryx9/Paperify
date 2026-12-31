@@ -229,6 +229,16 @@ jobs:
           path: Paperify/build/android-wheels
           key: android-wheels-6.10.1-cp311-ndk27c-${{ matrix.abi }}-v1
 
+      - name: Cache Gradle and Maven artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-android-api35-v1-${{ hashFiles('Paperify/packaging/android/build-android-apk.sh') }}
+          restore-keys: |
+            gradle-android-api35-v1-
+
       - name: Install Android SDK platform 35, build-tools, and NDK r27c
         run: |
           SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"

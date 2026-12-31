@@ -193,15 +193,22 @@ app['requirements'] = ','.join([
 # Enforce deterministic topological Qt module load order (works around PYSIDE-3488
 # where pyside6-android-deploy emits --qt-libs in randomized Python set order).
 QT_MODULE_ORDER = (
-    'Core', 'Gui', 'Widgets', 'Network', 'Svg', 'PrintSupport',
-    'Qml', 'Quick', 'QuickControls2',
+    'Core', 'Gui', 'Network', 'OpenGL', 'Widgets', 'Svg', 'PrintSupport',
+    'Qml', 'QmlModels', 'QmlMeta', 'QmlWorkerScript',
+    'Quick', 'QuickTemplates2', 'QuickControls2',
+    'QuickControls2Impl', 'QuickControls2Basic', 'QuickControls2Material',
+    'QuickLayouts', 'QuickDialogs2Utils', 'QuickDialogs2QuickImpl', 'QuickDialogs2',
 )
+REQUIRED_QT_LIBS = ('Core', 'Gui', 'Network', 'OpenGL', 'Widgets', 'Qml', 'Quick', 'QuickControls2')
 def sort_qt_libs(csv_value: str) -> str:
     items = []
     for item in csv_value.split(','):
         item = item.strip()
         if item and item not in items:
             items.append(item)
+    for req in REQUIRED_QT_LIBS:
+        if req not in items:
+            items.append(req)
     order_map = {name: idx for idx, name in enumerate(QT_MODULE_ORDER)}
     items.sort(key=lambda name: (order_map.get(name, len(QT_MODULE_ORDER)), name))
     return ','.join(items)
@@ -241,7 +248,26 @@ for key in ('title', 'package.name', 'package.domain', 'version', 'source.includ
 PY
 
 echo "==> Running buildozer android debug (${ANDROID_ABI})"
-python3 -m buildozer -v android debug
+BUILDOZER_LOG="$(mktemp -t paperify-buildozer-XXXXXX.log)"
+trap 'rm -f "${BUILDOZER_LOG}"' EXIT
+attempt=1
+while true; do
+    set +e
+    python3 -m buildozer -v android debug 2>&1 | tee "${BUILDOZER_LOG}"
+    rc=${PIPESTATUS[0]}
+    set -e
+    if [[ "${rc}" -eq 0 ]]; then
+        break
+    fi
+    if [[ "${attempt}" -lt 3 ]] && grep -qE "status code 429|Too Many Requests|Connection reset|Read timed out" "${BUILDOZER_LOG}"; then
+        wait_s=$((attempt * 25))
+        echo "==> Transient Gradle/Maven error detected; retrying buildozer (${attempt}/3) in ${wait_s}s..."
+        sleep "${wait_s}"
+        attempt=$((attempt + 1))
+        continue
+    fi
+    exit "${rc}"
+done
 
 BUILT_APK="$(find "${STAGE_DIR}/bin" -maxdepth 1 -type f -name '*.apk' | sort | tail -n 1)"
 if [[ -z "${BUILT_APK}" || ! -f "${BUILT_APK}" ]]; then
@@ -325,6 +351,9 @@ with zipfile.ZipFile(apk_path) as zf:
         f'libQt6Core_{android_abi}.so',
         f'libQt6Gui_{android_abi}.so',
         f'libQt6Widgets_{android_abi}.so',
+        f'libQt6Qml_{android_abi}.so',
+        f'libQt6Quick_{android_abi}.so',
+        f'libQt6QuickControls2_{android_abi}.so',
         f'libplugins_platforms_qtforandroid_{android_abi}.so',
         'libshiboken6.abi3.so',
         'libpyside6.abi3.so',
@@ -349,6 +378,9 @@ with zipfile.ZipFile(apk_path) as zf:
             f'libQt6Core_{android_abi}.so',
             f'libQt6Gui_{android_abi}.so',
             f'libQt6Widgets_{android_abi}.so',
+            f'libQt6Qml_{android_abi}.so',
+            f'libQt6Quick_{android_abi}.so',
+            f'libQt6QuickControls2_{android_abi}.so',
             'libshiboken6.abi3.so',
             'libpyside6.abi3.so',
             'QtCore.abi3.so',
@@ -425,6 +457,11 @@ with zipfile.ZipFile(apk_path) as zf:
         'paperify/assets/branding/school_logo.png',
         'paperify/app.py',
         'paperify/document.py',
+        'paperify/mobile_backend.py',
+        'paperify/mobile_qml.py',
+        'paperify/qml/Main.qml',
+        'paperify/qml/Theme.qml',
+        'paperify/qml/TypeEditors.qml',
     ):
         assert any(entry.endswith(required) or entry.endswith(required + 'c') for entry in combined), (
             f'Missing required asset {required} in APK'
