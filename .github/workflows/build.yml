@@ -227,7 +227,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: Paperify/build/android-wheels
-          key: android-wheels-6.10.1-cp311-ndk27c-${{ matrix.abi }}-v1
+          key: android-wheels-6.10.1-cp311-ndk27c-${{ matrix.abi }}-v2-qml
 
       - name: Cache Gradle and Maven artifacts
         uses: actions/cache@v4

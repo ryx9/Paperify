@@ -25,6 +25,7 @@ class MobileQmlTests(unittest.TestCase):
         self.backend = PaperifyBackend(library=self.lib, locked_branding=True)
 
     def tearDown(self):
+        self.lib.db.close()
         self.tmp.cleanup()
 
     def test_qml_and_mobile_backend_have_zero_em_dashes(self):

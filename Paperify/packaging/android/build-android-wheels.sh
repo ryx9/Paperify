@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Cross-compile PySide6 + shiboken6 Android wheels (Core, Gui, Widgets)
+# Cross-compile PySide6 + shiboken6 Android wheels (Core, Gui, Network, OpenGL, Widgets, Qml, Quick, QuickControls2)
 # for Android architectures without prebuilt Qt for Python wheels (armv7a / i686).
 #
 # Usage:
@@ -212,14 +212,14 @@ function(cmake_initialize_per_config_variable _PREFIX _DOCSTRING)
 endfunction()
 EOF
 
-# 4. Clone pyside-setup v6.10.1 and build shiboken6 + PySide6 (Core, Gui, Widgets) wheels
+# 4. Clone pyside-setup v6.10.1 and build shiboken6 + PySide6 wheels (including QML/Qt Quick)
 PYSIDE_SETUP_DIR="${WORK_DIR}/pyside-setup"
 if [[ ! -d "${PYSIDE_SETUP_DIR}" ]]; then
     echo "==> Cloning pyside-setup v${PYSIDE_VERSION}"
     git clone --depth 1 --branch "v${PYSIDE_VERSION}" https://github.com/qtproject/pyside-pyside-setup.git "${PYSIDE_SETUP_DIR}"
 fi
 
-echo "==> Building shiboken6 & PySide6 (Core,Gui,Widgets) wheels for android_${PLAT_NAME}"
+echo "==> Building shiboken6 & PySide6 (Core,Gui,Network,OpenGL,Widgets,Qml,Quick,QuickControls2) wheels for android_${PLAT_NAME}"
 pushd "${PYSIDE_SETUP_DIR}" >/dev/null
 ANDROID_API_VERSION="android-35" "${WHEEL_VENV}/bin/python" setup.py bdist_wheel \
     --ignore-git \
@@ -228,7 +228,7 @@ ANDROID_API_VERSION="android-35" "${WHEEL_VENV}/bin/python" setup.py bdist_wheel
     --no-qt-tools \
     --disable-pyi \
     --skip-mypy-test \
-    --module-subset=Core,Gui,Widgets \
+    --module-subset=Core,Gui,Network,OpenGL,Widgets,Qml,Quick,QuickControls2 \
     --cmake-toolchain-file="${TOOLCHAIN_CMAKE}" \
     --qt-host-path="${QT_HOST_DIR}" \
     --qt-target-path="${QT_TARGET_DIR}" \
