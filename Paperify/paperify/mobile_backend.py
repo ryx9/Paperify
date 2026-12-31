@@ -983,8 +983,7 @@ class PaperifyImageProvider(QQuickImageProvider):
                 sym = parts[1] if len(parts) > 1 else 'star'
                 img = counting_symbol_icon(sym, 44)
             elif kind == 'logo':
-                raw_b64 = bundled_school_logo()
-                img = QImage.fromData(base64.b64decode(raw_b64)) if raw_b64 else QImage(1, 1, QImage.Format.Format_ARGB32)
+                img = bundled_school_logo()
             elif kind == 'page':
                 mode = parts[1] if len(parts) > 1 else 'body'
                 answers = (parts[2] if len(parts) > 2 else '1') == '1'
@@ -1073,7 +1072,11 @@ class PaperifyBackend(QObject):
         target = self.exam if exam is None else exam
         if self._locked_branding:
             target['school'] = FIXED_SCHOOL_NAME
-            target['school_logo'] = bundled_school_logo()
+            logo_path = Path(__file__).resolve().parent / 'assets' / 'branding' / 'school_logo.png'
+            if logo_path.is_file():
+                target['school_logo'] = base64.b64encode(logo_path.read_bytes()).decode('ascii')
+            else:
+                target.pop('school_logo', None)
             edits = target.get('paper_edits')
             if isinstance(edits, dict) and 'header' in edits:
                 edits.pop('header', None)
